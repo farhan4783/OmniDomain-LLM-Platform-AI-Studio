@@ -1,0 +1,31 @@
+{
+  "domain_id": "legal",
+  "display_name": "Legal & Regulatory Compliance Assistant",
+  "icon": "⚖️",
+  "description": "Contract analysis, statutory interpretation, case law precedent review, and compliance risk assessments.",
+  "card_sections": [
+    { "id": "issue", "title": "Legal Question & Core Dispute", "type": "markdown" },
+    { "id": "precedents", "title": "Relevant Precedents & Caselaw", "type": "list" },
+    { "id": "statutory_analysis", "title": "Statutory Framework & Interpretation", "type": "markdown" },
+    { "id": "risk_assessment", "title": "Liability & Compliance Risk Assessment", "type": "list" },
+    { "id": "recommendations", "title": "Actionable Legal Recommendations", "type": "list" }
+  ],
+  "card_types": ["statutory_summary", "case_brief", "contract_clause_review", "compliance_audit"],
+  "special_tokens": {
+    "section_start": "<LEGAL>",
+    "section_end": "</LEGAL>",
+    "statute_tag": "<STATUTE>",
+    "precedent_tag": "<PRECEDENT>",
+    "clause_tag": "<CLAUSE>"
+  },
+  "default_topics": [
+    "Indemnification & Limitation of Liability Clauses",
+    "GDPR & CCPA Data Privacy Compliance",
+    "Non-Disclosure Agreement (NDA) Enforceability",
+    "Intellectual Property Assignment in Employment",
+    "Force Majeure Clauses in Commercial Contracts",
+    "Securities Regulations & Insider Trading Laws",
+    "Arbitration vs Litigation Forum Selection"
+  ]
+}
+

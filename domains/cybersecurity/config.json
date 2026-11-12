@@ -1,0 +1,31 @@
+{
+  "domain_id": "cybersecurity",
+  "display_name": "Cybersecurity & Threat Intelligence",
+  "icon": "🛡️",
+  "description": "Vulnerability assessment, CVE mitigation, penetration testing, network defense, and SIEM/SOC incident response.",
+  "card_sections": [
+    { "id": "vulnerability_overview", "title": "Threat Vector & Vulnerability Profile", "type": "markdown" },
+    { "id": "exploit_mechanics", "title": "Attack Flow & Exploit Mechanics", "type": "markdown" },
+    { "id": "indicators_of_compromise", "title": "Indicators of Compromise (IoCs)", "type": "list" },
+    { "id": "mitigation_remediation", "title": "Hardening & Immediate Remediation", "type": "list" },
+    { "id": "detection_rules", "title": "Detection Signatures (YARA / Sigma / Snort)", "type": "code", "language": "yaml" }
+  ],
+  "card_types": ["threat_intel", "vulnerability_advisory", "incident_response", "hardening_guide"],
+  "special_tokens": {
+    "section_start": "<SECURITY>",
+    "section_end": "</SECURITY>",
+    "cve_tag": "<CVE>",
+    "ioc_tag": "<IOC>",
+    "rule_tag": "<RULE>"
+  },
+  "default_topics": [
+    "SQL Injection & Parameterized Remediation",
+    "Cross-Site Scripting (XSS) & Content Security Policy (CSP)",
+    "Server-Side Request Forgery (SSRF) in Cloud Environments",
+    "Zero-Trust Architecture & Identity Federation",
+    "Ransomware Incident Triage & Forensic Containment",
+    "Buffer Overflow & Memory Safety Mitigations",
+    "OAuth 2.0 PKCE & JWT Signature Vulnerabilities"
+  ]
+}
+

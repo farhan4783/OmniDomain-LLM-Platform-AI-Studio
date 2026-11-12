@@ -257,6 +257,7 @@ class WebDevLLM(nn.Module):
         temperature: float = 1.0,
         top_k: int = 50,
         top_p: float = 0.95,
+        repetition_penalty: float = 1.1,
         eos_token_id: Optional[int] = None,
     ) -> torch.Tensor:
         self.eval()
@@ -275,7 +276,19 @@ class WebDevLLM(nn.Module):
                     use_cache=True
                 )
                 
-                next_token_logits = logits[:, -1, :] / max(temperature, 1e-5)
+                next_token_logits = logits[:, -1, :].clone()
+                
+                # Apply repetition penalty
+                if repetition_penalty != 1.0 and generated.shape[1] > 0:
+                    for b in range(generated.shape[0]):
+                        unique_tokens = torch.unique(generated[b])
+                        logits_b = next_token_logits[b]
+                        neg_mask = logits_b[unique_tokens] < 0
+                        pos_mask = ~neg_mask
+                        logits_b[unique_tokens[neg_mask]] *= repetition_penalty
+                        logits_b[unique_tokens[pos_mask]] /= repetition_penalty
+                
+                next_token_logits = next_token_logits / max(temperature, 1e-5)
                 
                 if top_k > 0:
                     indices_to_remove = next_token_logits < torch.topk(next_token_logits, top_k)[0][..., -1, None]
@@ -289,7 +302,9 @@ class WebDevLLM(nn.Module):
                     sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
                     sorted_indices_to_remove[..., 0] = 0
                     
-                    indices_to_remove = sorted_indices_to_remove.scatter(1, sorted_indices, sorted_indices_to_remove)
+                    indices_to_remove = torch.zeros_like(next_token_logits, dtype=torch.bool).scatter_(
+                        1, sorted_indices, sorted_indices_to_remove
+                    )
                     next_token_logits[indices_to_remove] = float('-inf')
                 
                 probs = F.softmax(next_token_logits, dim=-1)

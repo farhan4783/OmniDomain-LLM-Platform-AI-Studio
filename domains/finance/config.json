@@ -1,0 +1,31 @@
+{
+  "domain_id": "finance",
+  "display_name": "Finance, Fintech & Market Intelligence",
+  "icon": "📈",
+  "description": "Financial modeling, equity analysis, risk management, crypto/fintech architectures, and SEC filing insights.",
+  "card_sections": [
+    { "id": "thesis", "title": "Market Context & Investment Thesis", "type": "markdown" },
+    { "id": "financial_metrics", "title": "Key Valuation & Performance Metrics", "type": "list" },
+    { "id": "risk_factors", "title": "Downside Risks & Sensitivity Analysis", "type": "list" },
+    { "id": "regulatory_considerations", "title": "Regulatory & Macro Considerations", "type": "markdown" },
+    { "id": "strategic_outlook", "title": "Strategic Outlook & Action Items", "type": "list" }
+  ],
+  "card_types": ["equity_research", "financial_model", "risk_audit", "fintech_architecture"],
+  "special_tokens": {
+    "section_start": "<FINANCE>",
+    "section_end": "</FINANCE>",
+    "ticker_tag": "<TICKER>",
+    "metric_tag": "<METRIC>",
+    "formula_tag": "<FORMULA>"
+  },
+  "default_topics": [
+    "Discounted Cash Flow (DCF) Modeling",
+    "Value at Risk (VaR) & Portfolio Optimization",
+    "SEC Form 10-K & 10-Q Financial Ratio Analysis",
+    "Algorithmic Trading Order Execution Models",
+    "Basel III Regulatory Capital Requirements",
+    "DeFi Smart Contract Liquidity Pools",
+    "Credit Risk Scoring & Default Probabilities"
+  ]
+}
+

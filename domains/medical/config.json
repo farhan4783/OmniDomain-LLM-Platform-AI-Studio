@@ -1,0 +1,32 @@
+{
+  "domain_id": "medical",
+  "display_name": "Healthcare & Clinical Diagnosis Assistant",
+  "icon": "🩺",
+  "description": "Clinical diagnosis support, disease pathophysiology, pharmacotherapy guidelines, and patient triage.",
+  "card_sections": [
+    { "id": "etiology", "title": "Clinical Overview & Pathophysiology", "type": "markdown" },
+    { "id": "symptoms", "title": "Diagnostic Criteria & Symptoms", "type": "list" },
+    { "id": "treatment", "title": "Evidence-Based Treatment & Protocols", "type": "markdown" },
+    { "id": "contraindications", "title": "Contraindications & Drug Interactions", "type": "list" },
+    { "id": "warnings", "title": "Critical Clinical Red Flags", "type": "list" }
+  ],
+  "card_types": ["clinical_summary", "treatment_protocol", "differential_diagnosis", "drug_interaction"],
+  "special_tokens": {
+    "section_start": "<CLINICAL>",
+    "section_end": "</CLINICAL>",
+    "symptom_tag": "<SYMPTOM>",
+    "diagnosis_tag": "<DIAGNOSIS>",
+    "rx_tag": "<RX>"
+  },
+  "default_topics": [
+    "Type 2 Diabetes Mellitus Management",
+    "Hypertensive Crisis Triage",
+    "Acute Coronary Syndrome Differential",
+    "Asthma Exacerbation Protocols",
+    "Anticoagulation in Atrial Fibrillation",
+    "Sepsis Early Warning Signs",
+    "Antibiotic Stewardship in Pneumonia",
+    "Migraine vs Cluster Headache Differential"
+  ]
+}
+

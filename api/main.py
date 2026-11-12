@@ -14,14 +14,17 @@ import sys
 sys.path.append(str(Path(__file__).parent.parent / "src"))
 
 from card_generator import CardGenerator
+from universal_card_generator import UniversalCardGenerator
+from domain_manager import get_domain_manager
 from inference import InferenceEngine
-from config import DataConfig, InferenceConfig
+from config import DataConfig, InferenceConfig, ModelConfig
 
 
 # Pydantic models for request/response
 class GenerateCardRequest(BaseModel):
-    topic: str = Field(..., description="Web development topic")
-    card_type: str = Field("concept", description="Type of card to generate")
+    topic: str = Field(..., description="Topic name")
+    domain_id: Optional[str] = Field(None, description="Domain identifier (e.g. medical, legal, finance, webdev)")
+    card_type: Optional[str] = Field("concept", description="Type of card to generate")
     max_length: int = Field(512, description="Maximum generation length")
     temperature: float = Field(0.8, description="Sampling temperature")
 
@@ -31,7 +34,14 @@ class GenerateCardResponse(BaseModel):
     type: str
     title: str
     content: str
+    domain_id: Optional[str] = None
+    domain_name: Optional[str] = None
+    category: Optional[str] = None
     code_examples: Optional[List[str]] = None
+
+
+class SelectDomainRequest(BaseModel):
+    domain_id: str = Field(..., description="Target domain identifier (e.g. medical, legal, finance)")
 
 
 class GenerateBatchRequest(BaseModel):
@@ -83,32 +93,37 @@ app.add_middleware(
 )
 
 # Global variables for model instances
-card_generator: Optional[CardGenerator] = None
+card_generator: Optional[UniversalCardGenerator] = None
 inference_engine: Optional[InferenceEngine] = None
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 @app.on_event("startup")
 async def startup_event():
-    """Load models on startup with graceful AI engine fallback"""
+    """Load models on startup with graceful AI engine fallback and domain manager"""
     global card_generator, inference_engine
     
     checkpoint_path = DataConfig.checkpoint_dir / "best_model.pt"
+    neural_model = None
+    tokenizer = None
     
     if checkpoint_path.exists():
         try:
             print("Loading trained neural model checkpoint...")
-            card_generator = CardGenerator.load_model(checkpoint_path, device=device)
             inference_engine = InferenceEngine.from_checkpoint(checkpoint_path, device=device)
-            print(f"Neural models & WebDev AI engine loaded successfully on {device}")
-            return
+            neural_model = inference_engine.model
+            tokenizer = inference_engine.tokenizer
+            print(f"Neural model checkpoint loaded successfully on {device}")
         except Exception as e:
-            print(f"Checkpoint load notice ({e}). Initializing high-performance WebDev AI engine.")
+            print(f"Checkpoint load notice ({e}). Initializing high-performance AI engines.")
             
-    print("Initializing WebDev AI engine...")
-    card_generator = CardGenerator(device=device)
-    inference_engine = InferenceEngine(device=device)
-    print(f"WebDev AI engine active on {device}")
+    if inference_engine is None:
+        inference_engine = InferenceEngine(device=device)
+
+    # Initialize Universal Multi-Domain Card Generator
+    dm = get_domain_manager(model=neural_model, device=device)
+    card_generator = UniversalCardGenerator(model=neural_model, tokenizer=tokenizer, device=device, domain_manager=dm)
+    print(f"OmniDomain Platform active on {device} with {len(dm.domains)} vertical domains")
 
 
 from fastapi.staticfiles import StaticFiles
@@ -173,6 +188,23 @@ async def api_info():
     }
 
 
+@app.get("/domains")
+async def get_domains():
+    """List all available domains in the OmniDomain platform"""
+    dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
+    return {"domains": dm.list_domains(), "active_domain": dm.active_domain_id}
+
+
+@app.post("/domains/select")
+async def select_domain(request: SelectDomainRequest):
+    """Switch active domain and hot-swap LoRA adapters"""
+    dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
+    success = dm.set_active_domain(request.domain_id)
+    if not success:
+        raise HTTPException(status_code=404, detail=f"Domain '{request.domain_id}' not found")
+    return {"status": "success", "active_domain": dm.active_domain_id}
+
+
 @app.post("/generate-card", response_model=GenerateCardResponse)
 async def generate_card(request: GenerateCardRequest):
     """Generate a knowledge card for a topic"""
@@ -182,6 +214,7 @@ async def generate_card(request: GenerateCardRequest):
     try:
         card = card_generator.generate_card(
             topic=request.topic,
+            domain_id=request.domain_id,
             card_type=request.card_type,
             max_length=request.max_length,
             temperature=request.temperature,
@@ -236,8 +269,24 @@ async def generate_text(request: GenerateTextRequest):
 
 
 @app.get("/topics")
-async def get_topics():
-    """Get list of available web development topics"""
+async def get_topics(domain: Optional[str] = None):
+    """Get list of available topics for the active or requested domain"""
+    dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
+    active = domain or dm.active_domain_id
+
+    # If domain is not webdev, dynamically return its categorized default topics
+    if active != "webdev" and active in dm.domains:
+        cfg = dm.get_domain_config(active)
+        d_name = cfg.get("display_name", active.title())
+        topics_list = cfg.get("default_topics", [])
+        return {
+            d_name: [
+                {"name": t, "category": d_name, "description": f"Standard {d_name} protocol / concept"}
+                for t in topics_list
+            ]
+        }
+
+    # Default WebDev topics catalog
     topics = {
         "Frontend": [
             {"name": "HTML", "category": "Frontend", "description": "HyperText Markup Language"},
@@ -277,9 +326,9 @@ async def get_model_info():
     if card_generator is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
     
-    num_params = 5724160
-    vocab_size = 5000
-    max_seq_len = 512
+    num_params = ModelConfig.n_layers * ModelConfig.d_model * ModelConfig.d_ff // 1000
+    vocab_size = ModelConfig.vocab_size
+    max_seq_len = ModelConfig.max_seq_length
 
     if card_generator.model is not None and hasattr(card_generator.model, 'count_parameters'):
         num_params = card_generator.model.count_parameters()

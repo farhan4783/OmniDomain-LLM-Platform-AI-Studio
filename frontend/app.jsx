@@ -48,8 +48,10 @@ function App() {
   const [backendStatus, setBackendStatus] = useState({ online: false, device: 'unknown', modelLoaded: false });
   const [modelInfo, setModelInfo] = useState(null);
   const [selectedTopicFromExplorer, setSelectedTopicFromExplorer] = useState(null);
+  const [domains, setDomains] = useState([]);
+  const [activeDomain, setActiveDomain] = useState('webdev');
 
-  // Check backend health
+  // Check backend health & fetch available domains
   const checkHealth = async () => {
     try {
       const res = await fetch(`${API_BASE}/health`);
@@ -57,7 +59,6 @@ function App() {
         const data = await res.json();
         setBackendStatus({ online: true, device: data.device, modelLoaded: data.model_loaded });
         
-        // Fetch model info if model is loaded
         if (data.model_loaded) {
           const infoRes = await fetch(`${API_BASE}/model-info`);
           if (infoRes.ok) {
@@ -73,8 +74,37 @@ function App() {
     }
   };
 
+  const fetchDomains = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/domains`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.domains && data.domains.length > 0) {
+          setDomains(data.domains);
+          if (data.active_domain) setActiveDomain(data.active_domain);
+        }
+      }
+    } catch (e) {
+      console.log("Domain fetch fallback notice");
+    }
+  };
+
+  const handleSelectDomain = async (domainId) => {
+    try {
+      setActiveDomain(domainId);
+      await fetch(`${API_BASE}/domains/select`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain_id: domainId })
+      });
+    } catch (e) {
+      console.error("Error switching domain:", e);
+    }
+  };
+
   useEffect(() => {
     checkHealth();
+    fetchDomains();
     const interval = setInterval(checkHealth, 4000);
     return () => clearInterval(interval);
   }, []);
@@ -84,16 +114,47 @@ function App() {
     setActiveTab('generator');
   };
 
+  const activeDomainObj = domains.find(d => d.id === activeDomain) || {
+    id: 'webdev', name: 'Web Development', icon: '⚡'
+  };
+
   return (
     <div className="app-container">
       {/* Header Bar */}
       <header className="header">
         <div className="brand-group">
-          <div className="logo-icon">⚡</div>
+          <div className="logo-icon">{activeDomainObj.icon || '⚡'}</div>
           <div>
-            <div className="brand-title">WebDev LLM</div>
+            <div className="brand-title">OmniDomain AI</div>
           </div>
-          <span className="brand-badge">Transformer v1.0</span>
+          <span className="brand-badge">Transformer + LoRA</span>
+
+          {/* Domain Switcher */}
+          {domains.length > 0 && (
+            <div style={{ marginLeft: '1rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <select 
+                value={activeDomain}
+                onChange={(e) => handleSelectDomain(e.target.value)}
+                style={{
+                  background: 'rgba(30, 41, 59, 0.85)',
+                  color: '#38bdf8',
+                  border: '1px solid rgba(56, 189, 248, 0.4)',
+                  borderRadius: '8px',
+                  padding: '5px 10px',
+                  fontSize: '0.85rem',
+                  fontWeight: '600',
+                  cursor: 'pointer',
+                  outline: 'none'
+                }}
+              >
+                {domains.map(d => (
+                  <option key={d.id} value={d.id} style={{ background: '#0f172a', color: '#f8fafc' }}>
+                    {d.icon} {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {/* Navigation Tabs */}
@@ -137,10 +198,16 @@ function App() {
           <CardGeneratorView 
             initialTopic={selectedTopicFromExplorer} 
             isOnline={backendStatus.online}
+            activeDomain={activeDomain}
+            activeDomainObj={activeDomainObj}
           />
         )}
         {activeTab === 'topics' && (
-          <TopicExplorerView onSelectTopic={handleSelectTopic} />
+          <TopicExplorerView 
+            onSelectTopic={handleSelectTopic}
+            activeDomain={activeDomain}
+            activeDomainObj={activeDomainObj}
+          />
         )}
         {activeTab === 'playground' && (
           <PlaygroundView isOnline={backendStatus.online} />
@@ -156,8 +223,18 @@ function App() {
 // ==========================================
 // 1. Card Generator View
 // ==========================================
-function CardGeneratorView({ initialTopic, isOnline }) {
-  const [topic, setTopic] = useState(initialTopic || 'React Hooks');
+function CardGeneratorView({ initialTopic, isOnline, activeDomain = 'webdev', activeDomainObj }) {
+  const domainPresets = {
+    webdev: ["React Hooks", "CSS Flexbox", "JavaScript Promises", "FastAPI Dependency Injection", "Docker Multi-Stage", "PostgreSQL Indexing"],
+    medical: ["Type 2 Diabetes Mellitus Management", "Hypertension Crisis & Management", "Asthma Exacerbation Protocols", "Acute Coronary Syndrome"],
+    legal: ["Indemnification & Limitation of Liability", "GDPR & CCPA Compliance", "Non-Disclosure Agreement (NDA)", "Force Majeure Clauses"],
+    finance: ["Discounted Cash Flow (DCF) Valuation", "Value at Risk (VaR)", "DuPont 3-Step Analysis", "Basel III Regulatory Capital"],
+    cybersecurity: ["SQL Injection (SQLi) Defense", "Cross-Site Scripting (XSS) & CSP", "Zero-Trust Architecture", "Ransomware Triage"],
+    edtech: ["Fundamental Theorem of Calculus", "Eigenvalues and Eigenvectors", "Big-O Asymptotic Complexity", "Le Chatelier's Principle"]
+  };
+
+  const presetTopics = domainPresets[activeDomain] || domainPresets.webdev;
+  const [topic, setTopic] = useState(initialTopic || presetTopics[0]);
   const [cardType, setCardType] = useState('concept');
   const [temperature, setTemperature] = useState(0.7);
   const [maxLength, setMaxLength] = useState(384);
@@ -166,7 +243,7 @@ function CardGeneratorView({ initialTopic, isOnline }) {
   const [generatedCard, setGeneratedCard] = useState(null);
   const [history, setHistory] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem('webdev_cards_history') || '[]');
+      return JSON.parse(localStorage.getItem('omni_cards_history') || '[]');
     } catch {
       return [];
     }
@@ -175,13 +252,10 @@ function CardGeneratorView({ initialTopic, isOnline }) {
   useEffect(() => {
     if (initialTopic) {
       setTopic(initialTopic);
+    } else if (presetTopics && presetTopics.length > 0) {
+      setTopic(presetTopics[0]);
     }
-  }, [initialTopic]);
-
-  const presetTopics = [
-    "React Hooks", "CSS Flexbox", "JavaScript Promises", "FastAPI Dependency Injection",
-    "Docker Multi-Stage", "SQL Indexing", "Next.js App Router", "TypeScript Generics"
-  ];
+  }, [initialTopic, activeDomain]);
 
   const handleGenerate = async (e) => {
     if (e) e.preventDefault();
@@ -196,6 +270,7 @@ function CardGeneratorView({ initialTopic, isOnline }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           topic: topic.trim(),
+          domain_id: activeDomain,
           card_type: cardType,
           max_length: parseInt(maxLength),
           temperature: parseFloat(temperature),
@@ -213,7 +288,7 @@ function CardGeneratorView({ initialTopic, isOnline }) {
       // Save to history
       const newHistory = [card, ...history.filter(h => h.topic !== card.topic || h.type !== card.type)].slice(0, 10);
       setHistory(newHistory);
-      localStorage.setItem('webdev_cards_history', JSON.stringify(newHistory));
+      localStorage.setItem('omni_cards_history', JSON.stringify(newHistory));
     } catch (err) {
       setError(err.message || "Failed to generate knowledge card.");
     } finally {
@@ -435,13 +510,14 @@ function CardGeneratorView({ initialTopic, isOnline }) {
 // ==========================================
 // 2. Topic Explorer View
 // ==========================================
-function TopicExplorerView({ onSelectTopic }) {
+function TopicExplorerView({ onSelectTopic, activeDomain = 'webdev', activeDomainObj }) {
   const [topicsData, setTopicsData] = useState(null);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch(`${API_BASE}/topics`)
+    setLoading(true);
+    fetch(`${API_BASE}/topics?domain=${encodeURIComponent(activeDomain)}`)
       .then(res => res.json())
       .then(data => {
         setTopicsData(data);
@@ -463,23 +539,11 @@ function TopicExplorerView({ onSelectTopic }) {
             { name: "Express", description: "Minimalist, robust REST API routing and middleware pipelines." },
             { name: "FastAPI", description: "Modern, high-performance Python web framework with Pydantic typing." },
             { name: "Django", description: "Batteries-included full-stack Python web framework with built-in ORM." }
-          ],
-          "Database": [
-            { name: "SQL", description: "Relational database querying, joins, transactions, and indexing." },
-            { name: "PostgreSQL", description: "Advanced open-source relational database with JSONB support." },
-            { name: "MongoDB", description: "Scalable document-oriented NoSQL database with flexible BSON schemas." },
-            { name: "Redis", description: "In-memory key-value data store for high-throughput caching & queues." }
-          ],
-          "DevOps & Architecture": [
-            { name: "Docker", description: "Containerization platform for reproducible builds and multi-stage workflows." },
-            { name: "Git", description: "Distributed version control system for collaborative software engineering." },
-            { name: "REST API", description: "Representational State Transfer architectural principles and status codes." },
-            { name: "CI/CD", description: "Automated continuous integration and deployment pipelines." }
           ]
         });
         setLoading(false);
       });
-  }, []);
+  }, [activeDomain]);
 
   if (loading) {
     return (

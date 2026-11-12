@@ -4,7 +4,7 @@ Generates educational knowledge cards using the trained model
 """
 
 import torch
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Any
 from pathlib import Path
 import json
 
@@ -100,7 +100,7 @@ class CardGenerator:
         
         return cards
     
-    def generate_comprehensive_card(self, topic: str) -> Dict[str, any]:
+    def generate_comprehensive_card(self, topic: str) -> Dict[str, Any]:
         """Generate a comprehensive card with multiple sections"""
         comprehensive_card = {
             'topic': topic,

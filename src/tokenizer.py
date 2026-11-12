@@ -88,18 +88,20 @@ class WebDevTokenizer:
         return new_word_freqs
     
     def _preprocess_text(self, text: str) -> str:
-        """Preprocess text for tokenization"""
-        # Preserve code blocks
-        text = re.sub(r'```[\s\S]*?```', lambda m: m.group(0).replace(' ', '▁'), text)
+        """Preprocess text for tokenization while preserving indentation and line breaks"""
+        # Standardize newlines
+        text = text.replace('\r\n', '\n').replace('\r', '\n')
         
-        # Preserve HTML tags
-        text = re.sub(r'<[^>]+>', lambda m: m.group(0).replace(' ', '▁'), text)
+        # Preserve newlines and indentation using reversible markers
+        text = text.replace('\n', ' Ċ ')
+        text = text.replace('\t', ' Ĉ ')
+        text = text.replace('    ', ' ĠĠĠĠ ').replace('  ', ' ĠĠ ')
         
         # Add spaces around punctuation
         text = re.sub(r'([.,!?;:])', r' \1 ', text)
         
         # Normalize whitespace
-        text = re.sub(r'\s+', ' ', text)
+        text = re.sub(r'[ ]+', ' ', text)
         
         return text.strip()
     
@@ -270,6 +272,9 @@ class WebDevTokenizer:
         text = ''.join(tokens)
         text = text.replace('</w>', ' ')
         text = text.replace('▁', ' ')
+        text = text.replace('Ċ', '\n')
+        text = text.replace('Ĉ', '    ')
+        text = text.replace('Ġ', ' ')
         text = text.strip()
         
         return text

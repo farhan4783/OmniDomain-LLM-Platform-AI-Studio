@@ -36,12 +36,39 @@ class InferenceEngine:
         temperature: float = 0.7,
         top_k: int = 50,
         top_p: float = 0.95,
+        repetition_penalty: float = 1.1,
+        use_neural: bool = True,
         num_return_sequences: int = 1,
     ) -> List[str]:
         """
-        Generate text from a prompt
+        Generate text from a prompt using the neural model with KV cache,
+        with fallback to the domain AI engine if neural model is not loaded.
         """
-        # If prompt contains code or questions, use intelligent domain answering
+        if self.model is not None and self.tokenizer is not None and use_neural:
+            try:
+                input_ids = torch.tensor(
+                    self.tokenizer.encode(prompt, add_special_tokens=True),
+                    dtype=torch.long,
+                    device=self.device
+                ).unsqueeze(0)
+                
+                eos_id = self.tokenizer.special_token_ids.get('eos_token')
+                output_ids = self.model.generate(
+                    input_ids=input_ids,
+                    max_length=max_length,
+                    temperature=temperature,
+                    top_k=top_k,
+                    top_p=top_p,
+                    repetition_penalty=repetition_penalty,
+                    eos_token_id=eos_id
+                )
+                
+                generated_text = self.tokenizer.decode(output_ids[0].tolist(), skip_special_tokens=True)
+                return [generated_text]
+            except Exception as e:
+                print(f"Neural generation notice: {e}, using AI engine")
+
+        # Fallback to intelligent domain answering
         if "function" in prompt or "const " in prompt or "class " in prompt or "<" in prompt:
             return [self.ai_engine.complete_code(prompt)]
         elif "explain" in prompt.lower():
@@ -50,7 +77,6 @@ class InferenceEngine:
             q = prompt.replace("User:", "").replace("Assistant:", "").strip()
             return [self.ai_engine.answer_question(q)]
             
-        # Fallback to standard intelligent response
         return [self.ai_engine.answer_question(prompt)]
     
     def complete_code(self, code_snippet: str, max_length: int = 256) -> str:

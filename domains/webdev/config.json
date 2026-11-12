@@ -1,0 +1,33 @@
+{
+  "domain_id": "webdev",
+  "display_name": "Web Development & Cloud Engineering",
+  "icon": "⚡",
+  "description": "Full-stack web architecture, frontend frameworks, backend APIs, databases, and DevOps.",
+  "card_sections": [
+    { "id": "overview", "title": "Overview & Architecture", "type": "markdown" },
+    { "id": "code_example", "title": "Production Implementation", "type": "code", "language": "javascript" },
+    { "id": "best_practices", "title": "Best Practices & Guidelines", "type": "list" },
+    { "id": "common_pitfalls", "title": "Common Pitfalls to Avoid", "type": "list" }
+  ],
+  "card_types": ["concept", "code_example", "best_practices", "use_cases", "tutorial"],
+  "special_tokens": {
+    "code_start": "<CODE>",
+    "code_end": "</CODE>",
+    "html_tag": "<HTML>",
+    "css_tag": "<CSS>",
+    "js_tag": "<JS>"
+  },
+  "default_topics": [
+    "React Hooks",
+    "CSS Flexbox & Grid",
+    "JavaScript Async/Await",
+    "Node.js Express Middleware",
+    "MongoDB Aggregations",
+    "PostgreSQL Indexing",
+    "Docker Multi-Stage Builds",
+    "REST & GraphQL API Design",
+    "TypeScript Generics",
+    "FastAPI Dependency Injection"
+  ]
+}
+

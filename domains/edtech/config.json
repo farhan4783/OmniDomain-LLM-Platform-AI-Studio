@@ -1,0 +1,29 @@
+{
+  "domain_id": "edtech",
+  "display_name": "Education, Pedagogy & STEM Tutoring",
+  "icon": "🎓",
+  "description": "Interactive conceptual learning, step-by-step problem breakdowns, intuitive analogies, and adaptive quiz synthesis.",
+  "card_sections": [
+    { "id": "intuitive_concept", "title": "Core Concept & Real-World Analogy", "type": "markdown" },
+    { "id": "step_by_step", "title": "Step-by-Step Worked Problem", "type": "markdown" },
+    { "id": "misconceptions", "title": "Common Misconceptions & Traps", "type": "list" },
+    { "id": "practice_quiz", "title": "Quick Assessment & Solution Breakdown", "type": "markdown" }
+  ],
+  "card_types": ["concept_lesson", "worked_problem", "quiz_flashcard", "analogy_breakdown"],
+  "special_tokens": {
+    "section_start": "<LESSON>",
+    "section_end": "</LESSON>",
+    "analogy_tag": "<ANALOGY>",
+    "step_tag": "<STEP>",
+    "quiz_tag": "<QUIZ>"
+  },
+  "default_topics": [
+    "Calculus: Intuitive Fundamental Theorem of Calculus",
+    "Linear Algebra: Eigenvalues and Eigenvectors Explained",
+    "Physics: Quantum Superposition & Double Slit Experiment",
+    "Computer Science: Big-O Asymptotic Complexity Analysis",
+    "Chemistry: Le Chatelier's Principle & Dynamic Equilibrium",
+    "Statistics: Bayesian Inference vs Frequentist Probability"
+  ]
+}
+
