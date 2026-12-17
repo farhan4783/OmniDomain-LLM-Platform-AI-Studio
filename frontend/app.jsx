@@ -114,9 +114,9 @@ function App() {
     setActiveTab('generator');
   };
 
-  const activeDomainObj = domains.find(d => d.id === activeDomain) || {
-    id: 'webdev', name: 'Web Development', icon: '⚡'
-  };
+  const activeDomainObj = activeDomain === 'auto'
+    ? { id: 'auto', name: 'Auto-Route (Multi-Domain)', icon: '✨' }
+    : (domains.find(d => d.id === activeDomain) || { id: 'webdev', name: 'Web Development', icon: '⚡' });
 
   return (
     <div className="app-container">
@@ -127,7 +127,7 @@ function App() {
           <div>
             <div className="brand-title">OmniDomain AI</div>
           </div>
-          <span className="brand-badge">Transformer + LoRA</span>
+          <span className="brand-badge">GQA + DoRA + RAG</span>
 
           {/* Domain Switcher */}
           {domains.length > 0 && (
@@ -147,9 +147,12 @@ function App() {
                   outline: 'none'
                 }}
               >
+                <option value="auto" style={{ background: '#0f172a', color: '#a78bfa' }}>
+                  ✨ Auto-Route (Multi-Domain Blend)
+                </option>
                 {domains.map(d => (
                   <option key={d.id} value={d.id} style={{ background: '#0f172a', color: '#f8fafc' }}>
-                    {d.icon} {d.name}
+                    {d.icon} {d.name} {d.has_adapter ? `[${(d.adapter_mode || 'LoRA').toUpperCase()}]` : ''}
                   </option>
                 ))}
               </select>
@@ -163,19 +166,25 @@ function App() {
             className={`nav-btn ${activeTab === 'generator' ? 'active' : ''}`}
             onClick={() => setActiveTab('generator')}
           >
-            <span>🎴</span> Card Generator
+            <span>🎴</span> Cards
           </button>
           <button 
             className={`nav-btn ${activeTab === 'topics' ? 'active' : ''}`}
             onClick={() => setActiveTab('topics')}
           >
-            <span>📚</span> Topic Explorer
+            <span>📚</span> Topics
           </button>
           <button 
             className={`nav-btn ${activeTab === 'playground' ? 'active' : ''}`}
             onClick={() => setActiveTab('playground')}
           >
-            <span>💻</span> AI Playground
+            <span>💻</span> Playground
+          </button>
+          <button 
+            className={`nav-btn ${activeTab === 'studio' ? 'active' : ''}`}
+            onClick={() => setActiveTab('studio')}
+          >
+            <span>🧩</span> Domain Studio
           </button>
           <button 
             className={`nav-btn ${activeTab === 'diagnostics' ? 'active' : ''}`}
@@ -205,12 +214,15 @@ function App() {
         {activeTab === 'topics' && (
           <TopicExplorerView 
             onSelectTopic={handleSelectTopic}
-            activeDomain={activeDomain}
+            activeDomain={activeDomain === 'auto' ? 'webdev' : activeDomain}
             activeDomainObj={activeDomainObj}
           />
         )}
         {activeTab === 'playground' && (
-          <PlaygroundView isOnline={backendStatus.online} />
+          <PlaygroundView isOnline={backendStatus.online} activeDomain={activeDomain} />
+        )}
+        {activeTab === 'studio' && (
+          <DomainStudioView domains={domains} onRefreshDomains={fetchDomains} onSelectDomain={handleSelectDomain} />
         )}
         {activeTab === 'diagnostics' && (
           <DiagnosticsView backendStatus={backendStatus} modelInfo={modelInfo} />
@@ -225,12 +237,13 @@ function App() {
 // ==========================================
 function CardGeneratorView({ initialTopic, isOnline, activeDomain = 'webdev', activeDomainObj }) {
   const domainPresets = {
+    auto: ["HIPAA Compliant Patient REST API", "Algorithmic Trading Risk & SQLi Defense", "Type 2 Diabetes Clinical Protocol", "Eigenvalues & PCA"],
     webdev: ["React Hooks", "CSS Flexbox", "JavaScript Promises", "FastAPI Dependency Injection", "Docker Multi-Stage", "PostgreSQL Indexing"],
-    medical: ["Type 2 Diabetes Mellitus Management", "Hypertension Crisis & Management", "Asthma Exacerbation Protocols", "Acute Coronary Syndrome"],
-    legal: ["Indemnification & Limitation of Liability", "GDPR & CCPA Compliance", "Non-Disclosure Agreement (NDA)", "Force Majeure Clauses"],
-    finance: ["Discounted Cash Flow (DCF) Valuation", "Value at Risk (VaR)", "DuPont 3-Step Analysis", "Basel III Regulatory Capital"],
-    cybersecurity: ["SQL Injection (SQLi) Defense", "Cross-Site Scripting (XSS) & CSP", "Zero-Trust Architecture", "Ransomware Triage"],
-    edtech: ["Fundamental Theorem of Calculus", "Eigenvalues and Eigenvectors", "Big-O Asymptotic Complexity", "Le Chatelier's Principle"]
+    medical: ["Type 2 Diabetes Mellitus Management", "Hypertension Crisis & Management", "Asthma Exacerbation Protocols", "Sepsis 1-Hour Bundle"],
+    legal: ["Indemnification & Limitation of Liability", "HIPAA Cloud Compliance", "GDPR Data Subject Rights", "Non-Compete Enforceability"],
+    finance: ["Discounted Cash Flow (DCF) Valuation", "Value at Risk (VaR)", "DuPont 3-Step Analysis", "Sharpe Ratio"],
+    cybersecurity: ["SQL Injection (SQLi) Defense", "Cross-Site Scripting (XSS) & CSP", "Zero-Trust Architecture", "API BOLA & JWT Hardening"],
+    edtech: ["Fundamental Theorem of Calculus", "Eigenvalues and Eigenvectors", "Big-O Asymptotic Complexity", "Mathematical Limits"]
   };
 
   const presetTopics = domainPresets[activeDomain] || domainPresets.webdev;
@@ -487,7 +500,34 @@ function CardGeneratorView({ initialTopic, isOnline, activeDomain = 'webdev', ac
               </div>
 
               <div className="card-body-content">
+                {generatedCard.detected_domains && Object.keys(generatedCard.detected_domains).length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem' }}>
+                    {Object.entries(generatedCard.detected_domains).map(([dId, weight]) => (
+                      <span key={dId} className="card-badge" style={{ background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.3)' }}>
+                        {dId.toUpperCase()} {Math.round(weight * 100)}%
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <MarkdownRenderer content={generatedCard.content} />
+                {generatedCard.sources && generatedCard.sources.length > 0 && (
+                  <div style={{ marginTop: '1.5rem', paddingTop: '1rem', borderTop: '1px solid var(--border-subtle)' }}>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 700, color: '#94a3b8', marginBottom: '0.6rem' }}>
+                      🔎 Grounded RAG Citations ({generatedCard.sources.length})
+                    </div>
+                    <div style={{ display: 'grid', gap: '0.5rem' }}>
+                      {generatedCard.sources.map((src, idx) => (
+                        <div key={idx} style={{ padding: '0.65rem 0.85rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid var(--border-subtle)', fontSize: '0.8rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.2rem' }}>
+                            <strong style={{ color: '#e2e8f0' }}>{src.title}</strong>
+                            <span style={{ color: '#38bdf8' }}>{src.domain_id} · score {src.score}</span>
+                          </div>
+                          <div style={{ color: 'var(--text-secondary)' }}>{src.snippet}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -618,48 +658,101 @@ function TopicExplorerView({ onSelectTopic, activeDomain = 'webdev', activeDomai
 }
 
 // ==========================================
-// 3. AI Playground View
+// 3. AI Playground View (Streaming + RAG + Neural)
 // ==========================================
-function PlaygroundView({ isOnline }) {
-  const [prompt, setPrompt] = useState('Explain the difference between synchronous and asynchronous code in JavaScript:');
+function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
+  const [prompt, setPrompt] = useState('How do I build a HIPAA-compliant patient REST API secured against SQL injection and JWT attacks?');
   const [maxLength, setMaxLength] = useState(384);
   const [temperature, setTemperature] = useState(0.7);
+  const [mode, setMode] = useState('hybrid');
+  const [useStreaming, setUseStreaming] = useState(true);
   const [loading, setLoading] = useState(false);
   const [generatedText, setGeneratedText] = useState('');
+  const [routeMeta, setRouteMeta] = useState(null);
   const [error, setError] = useState(null);
 
   const presets = [
-    { label: "Code Completion", text: "Complete this React function:\n\nfunction useLocalStorage(key, initialValue) {" },
-    { label: "Code Explanation", text: "Explain how this Express middleware works:\n\nconst auth = (req, res, next) => { ... }" },
-    { label: "Q&A Assistant", text: "User: What are the main benefits of using Docker in web development?\n\nAssistant:" },
-    { label: "CSS Layout", text: "How do I center a div both horizontally and vertically with modern CSS Grid?" }
+    { label: "Cross-Domain HIPAA API", text: "How do I build a HIPAA-compliant patient REST API secured against SQL injection and JWT attacks?" },
+    { label: "Medical DKA Protocol", text: "Explain the emergency management protocol for Diabetic Ketoacidosis (DKA) and potassium monitoring." },
+    { label: "Finance VaR vs CVaR", text: "Compare Parametric Value at Risk (VaR) vs Expected Shortfall (CVaR) under Basel III." },
+    { label: "React Code", text: "Complete this React hook:\n\nfunction useLocalStorage(key, initialValue) {" }
   ];
 
   const handleGenerateText = async () => {
     if (!prompt.trim()) return;
     setLoading(true);
     setError(null);
+    setGeneratedText('');
+    setRouteMeta(null);
 
     try {
-      const response = await fetch(`${API_BASE}/generate-text`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: prompt.trim(),
-          max_length: parseInt(maxLength),
-          temperature: parseFloat(temperature),
-          top_k: 50,
-          top_p: 0.95,
-        }),
-      });
+      if (useStreaming) {
+        const response = await fetch(`${API_BASE}/generate-stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: prompt.trim(),
+            domain_id: activeDomain,
+            mode,
+            max_length: parseInt(maxLength),
+            temperature: parseFloat(temperature),
+            top_k: 50,
+            top_p: 0.95,
+          }),
+        });
 
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        throw new Error(err.detail || `Server error: ${response.status}`);
+        if (!response.ok) {
+          throw new Error(`Stream error: ${response.status}`);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split('\n\n');
+          buffer = parts.pop() || '';
+          for (const part of parts) {
+            if (!part.startsWith('data: ')) continue;
+            const payload = JSON.parse(part.slice(6));
+            if (payload.type === 'meta') {
+              setRouteMeta(payload);
+            } else if (payload.type === 'token') {
+              setGeneratedText(prev => prev + payload.content);
+            }
+          }
+        }
+      } else {
+        const response = await fetch(`${API_BASE}/generate-text`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: prompt.trim(),
+            domain_id: activeDomain,
+            mode,
+            max_length: parseInt(maxLength),
+            temperature: parseFloat(temperature),
+            top_k: 50,
+            top_p: 0.95,
+          }),
+        });
+
+        if (!response.ok) {
+          const err = await response.json().catch(() => ({}));
+          throw new Error(err.detail || `Server error: ${response.status}`);
+        }
+
+        const data = await response.json();
+        setGeneratedText(data.generated_text);
+        setRouteMeta({
+          domain_id: data.domain_id,
+          detected_domains: data.detected_domains,
+          sources: data.sources,
+        });
       }
-
-      const data = await response.json();
-      setGeneratedText(data.generated_text);
     } catch (err) {
       setError(err.message || "Failed to generate text.");
     } finally {
@@ -670,9 +763,9 @@ function PlaygroundView({ isOnline }) {
   return (
     <div>
       <div className="hero">
-        <h1 className="hero-title">AI WebDev Playground & Assistant</h1>
+        <h1 className="hero-title">Multi-Domain AI Playground</h1>
         <p className="hero-subtitle">
-          Test raw prompt completions, code explanations, and conversational Q&A directly with the specialized WebDev AI engine.
+          Test semantic domain routing, Hybrid RAG grounding, real-time SSE streaming, or direct neural transformer sampling.
         </p>
       </div>
 
@@ -697,13 +790,33 @@ function PlaygroundView({ isOnline }) {
           </div>
 
           <div className="form-group">
+            <label className="form-label">Inference Mode</label>
+            <select className="form-select" value={mode} onChange={(e) => setMode(e.target.value)}>
+              <option value="hybrid">Hybrid (Auto-Route + RAG Grounded)</option>
+              <option value="neural">Direct Neural Transformer (KV Cache + LoRA/DoRA)</option>
+            </select>
+          </div>
+
+          <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <input
+              id="sseToggle"
+              type="checkbox"
+              checked={useStreaming}
+              onChange={(e) => setUseStreaming(e.target.checked)}
+            />
+            <label htmlFor="sseToggle" className="form-label" style={{ margin: 0, cursor: 'pointer' }}>
+              Enable Real-Time SSE Token Streaming
+            </label>
+          </div>
+
+          <div className="form-group">
             <label className="form-label">Prompt / Code Snippet</label>
             <textarea 
               className="form-textarea" 
-              rows="8"
+              rows="7"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Enter code or question..."
+              placeholder="Enter any cross-domain question or code..."
             />
           </div>
 
@@ -758,15 +871,25 @@ function PlaygroundView({ isOnline }) {
             </div>
           )}
 
-          {loading ? (
+          {routeMeta && routeMeta.detected_domains && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem' }}>
+              {Object.entries(routeMeta.detected_domains).map(([dId, weight]) => (
+                <span key={dId} className="card-badge" style={{ background: 'rgba(168, 85, 247, 0.18)', color: '#c084fc', border: '1px solid rgba(168, 85, 247, 0.35)' }}>
+                  Routed: {dId.toUpperCase()} ({Math.round(weight * 100)}%)
+                </span>
+              ))}
+            </div>
+          )}
+
+          {loading && !generatedText ? (
             <div className="empty-state">
               <div className="spinner" style={{ width: '40px', height: '40px' }}></div>
-              <div>Computing next-token probabilities & synthesizing...</div>
+              <div>Routing domain context & streaming response...</div>
             </div>
           ) : generatedText ? (
             <div className="code-block" style={{ margin: 0, minHeight: '300px' }}>
               <div className="code-header">
-                <span>Model Output</span>
+                <span>Model Output ({mode.toUpperCase()})</span>
                 <button 
                   className="btn-secondary" 
                   style={{ padding: '0.2rem 0.6rem', fontSize: '0.75rem' }}
@@ -786,7 +909,7 @@ function PlaygroundView({ isOnline }) {
             <div className="empty-state">
               <div className="empty-icon">💻</div>
               <div>Ready for inference</div>
-              <p style={{ fontSize: '0.875rem' }}>Click <strong>Run Inference</strong> to test text generation.</p>
+              <p style={{ fontSize: '0.875rem' }}>Click <strong>Run Inference</strong> to test multi-domain generation.</p>
             </div>
           )}
         </div>
@@ -796,71 +919,249 @@ function PlaygroundView({ isOnline }) {
 }
 
 // ==========================================
-// 4. Model Diagnostics View
+// 4. Domain & Knowledge Studio View
+// ==========================================
+function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
+  const [domainId, setDomainId] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [icon, setIcon] = useState('🧬');
+  const [description, setDescription] = useState('');
+  const [topicsText, setTopicsText] = useState('');
+
+  const [kbDomain, setKbDomain] = useState('medical');
+  const [kbTitle, setKbTitle] = useState('');
+  const [kbContent, setKbContent] = useState('');
+  const [kbTags, setKbTags] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+
+  const handleCreateDomain = async (e) => {
+    e.preventDefault();
+    if (!domainId.trim() || !displayName.trim()) return;
+    setStatusMsg('');
+    try {
+      const res = await fetch(`${API_BASE}/domains/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domain_id: domainId.trim(),
+          display_name: displayName.trim(),
+          icon: icon.trim() || '✨',
+          description: description.trim(),
+          default_topics: topicsText.split(',').map(s => s.trim()).filter(Boolean),
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setStatusMsg(`Created domain "${displayName}"! Now selectable in the header.`);
+      setDomainId('');
+      setDisplayName('');
+      setDescription('');
+      setTopicsText('');
+      if (onRefreshDomains) await onRefreshDomains();
+    } catch (err) {
+      setStatusMsg(`Error: ${err.message}`);
+    }
+  };
+
+  const handleAddKnowledge = async (e) => {
+    e.preventDefault();
+    if (!kbTitle.trim() || !kbContent.trim()) return;
+    setStatusMsg('');
+    try {
+      const res = await fetch(`${API_BASE}/domains/${encodeURIComponent(kbDomain)}/knowledge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: kbTitle.trim(),
+          content: kbContent.trim(),
+          tags: kbTags.split(',').map(s => s.trim()).filter(Boolean),
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setStatusMsg(`Indexed "${kbTitle}" into [${kbDomain}] RAG repository!`);
+      setKbTitle('');
+      setKbContent('');
+      setKbTags('');
+    } catch (err) {
+      setStatusMsg(`Error: ${err.message}`);
+    }
+  };
+
+  return (
+    <div>
+      <div className="hero">
+        <h1 className="hero-title">Domain & Knowledge Studio</h1>
+        <p className="hero-subtitle">
+          Launch brand-new AI domains for any field in daily life and ingest custom documents into Hybrid RAG memory in real time.
+        </p>
+      </div>
+
+      {statusMsg && (
+        <div style={{ padding: '1rem', marginBottom: '1.5rem', background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.4)', borderRadius: '12px', color: '#6ee7b7' }}>
+          {statusMsg}
+        </div>
+      )}
+
+      <div className="generator-layout">
+        <div className="glass-panel">
+          <h2 className="panel-title"><span>✨</span> Register New Domain</h2>
+          <form onSubmit={handleCreateDomain}>
+            <div className="form-group">
+              <label className="form-label">Domain ID (lowercase)</label>
+              <input className="form-input" placeholder="e.g. agriculture, biotech, realestate" value={domainId} onChange={e => setDomainId(e.target.value)} required />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Display Name</label>
+              <input className="form-input" placeholder="e.g. Precision Agriculture AI" value={displayName} onChange={e => setDisplayName(e.target.value)} required />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Emoji Icon</label>
+              <input className="form-input" placeholder="🌾" value={icon} onChange={e => setIcon(e.target.value)} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Description</label>
+              <input className="form-input" placeholder="Crop yield modeling, soil health, pest triage..." value={description} onChange={e => setDescription(e.target.value)} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Default Topics (comma separated)</label>
+              <input className="form-input" placeholder="Soil Nitrogen Cycling, Drip Irrigation, Crop Rotation" value={topicsText} onChange={e => setTopicsText(e.target.value)} />
+            </div>
+            <button type="submit" className="btn-primary">Create Field Domain</button>
+          </form>
+        </div>
+
+        <div className="glass-panel">
+          <h2 className="panel-title"><span>📥</span> Ingest Custom Domain Knowledge (RAG)</h2>
+          <form onSubmit={handleAddKnowledge}>
+            <div className="form-group">
+              <label className="form-label">Target Domain</label>
+              <select className="form-select" value={kbDomain} onChange={e => setKbDomain(e.target.value)}>
+                {domains.map(d => (
+                  <option key={d.id} value={d.id}>{d.icon} {d.name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Document / Protocol Title</label>
+              <input className="form-input" placeholder="e.g. Updated Clinical Triage Rule" value={kbTitle} onChange={e => setKbTitle(e.target.value)} required />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Knowledge Content</label>
+              <textarea className="form-textarea" rows="5" placeholder="Paste domain guidelines, procedures, statutes, or facts..." value={kbContent} onChange={e => setKbContent(e.target.value)} required />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Search Tags (comma separated)</label>
+              <input className="form-input" placeholder="protocol, guidelines, 2026" value={kbTags} onChange={e => setKbTags(e.target.value)} />
+            </div>
+            <button type="submit" className="btn-primary">Index into RAG Store</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// 5. Model Diagnostics View
 // ==========================================
 function DiagnosticsView({ backendStatus, modelInfo }) {
+  const [metrics, setMetrics] = useState(null);
+
+  useEffect(() => {
+    fetch(`${API_BASE}/diagnostics/metrics`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => setMetrics(data))
+      .catch(() => {});
+  }, []);
+
   return (
     <div>
       <div className="hero">
         <h1 className="hero-title">Model Architecture & Diagnostics</h1>
         <p className="hero-subtitle">
-          Technical specifications, neural network architecture, and runtime status of the WebDev LLM engine.
+          Technical specifications, GQA + DoRA adapter metrics, tokenizer fidelity, and runtime status.
         </p>
       </div>
 
       <div className="diag-grid">
         <div className="diag-card">
           <div className="diag-label">Model Architecture</div>
-          <div className="diag-value" style={{ fontSize: '1.6rem' }}>Decoder LLM</div>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>Transformer with RoPE + SwiGLU</p>
+          <div className="diag-value" style={{ fontSize: '1.4rem' }}>GQA + RoPE</div>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>
+            {metrics?.architecture?.use_sdpa ? 'SDPA FlashAttention Enabled' : 'SwiGLU + RMSNorm'}
+          </p>
         </div>
 
         <div className="diag-card">
-          <div className="diag-label">Trainable Parameters</div>
+          <div className="diag-label">Model Parameters</div>
           <div className="diag-value">
             {modelInfo ? `${(modelInfo.parameters / 1000000).toFixed(2)}M` : '5.72M'}
           </div>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>Configurable scaling</p>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>Base Backbone</p>
         </div>
 
         <div className="diag-card">
-          <div className="diag-label">Vocabulary Size</div>
-          <div className="diag-value">
-            {modelInfo ? modelInfo.vocab_size : '5,000'}
+          <div className="diag-label">Tokenizer Fidelity</div>
+          <div className="diag-value" style={{ color: '#38bdf8' }}>
+            {metrics?.tokenizer_fidelity ? `${Math.round(metrics.tokenizer_fidelity.newline_preservation_rate * 100)}%` : '100%'}
           </div>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>Custom BPE Tokenizer</p>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>
+            Newline & Indentation Preserved ({modelInfo ? modelInfo.vocab_size : '5000'} vocab)
+          </p>
         </div>
 
         <div className="diag-card">
-          <div className="diag-label">Compute Device</div>
+          <div className="diag-label">Active Domains & RAG</div>
           <div className="diag-value" style={{ fontSize: '1.8rem', color: '#10b981' }}>
-            {backendStatus.device ? backendStatus.device.toUpperCase() : 'CPU'}
+            {metrics ? metrics.domains_count : '6'}
           </div>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>PyTorch Execution Backend</p>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>
+            Device: {backendStatus.device ? backendStatus.device.toUpperCase() : 'CPU'}
+          </p>
         </div>
       </div>
 
+      {metrics && metrics.domains && (
+        <div className="glass-panel" style={{ marginBottom: '2rem' }}>
+          <h2 className="panel-title"><span>🧩</span> Registered Domain Adapters & RAG Indices</h2>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem', marginTop: '1rem' }}>
+            {metrics.domains.map(d => (
+              <div key={d.id} style={{ padding: '1rem', background: 'rgba(255,255,255,0.03)', borderRadius: '12px', border: '1px solid var(--border-subtle)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+                  <strong>{d.icon} {d.name}</strong>
+                  <span className="card-badge" style={{ fontSize: '0.7rem' }}>
+                    {d.has_adapter ? `${(d.adapter_mode || 'LoRA').toUpperCase()} Ready` : 'RAG Ready'}
+                  </span>
+                </div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                  RAG Indexed Docs: <strong>{metrics.rag_indexed_docs?.[d.id] || 0}</strong> · Topics: {d.topics_count}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="glass-panel" style={{ marginBottom: '2rem' }}>
-        <h2 className="panel-title"><span>🧬</span> Modern Transformer Innovations</h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.5rem', marginTop: '1rem' }}>
+        <h2 className="panel-title"><span>🧬</span> Research-Aligned Transformer & PEFT Innovations</h2>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.5rem', marginTop: '1rem' }}>
           <div style={{ padding: '1rem', background: 'rgba(255,255,255,0.02)', borderRadius: '12px', border: '1px solid var(--border-subtle)' }}>
-            <h3 style={{ color: '#818cf8', marginBottom: '0.4rem' }}>Rotary Position Embeddings (RoPE)</h3>
+            <h3 style={{ color: '#818cf8', marginBottom: '0.4rem' }}>Grouped-Query Attention & SDPA</h3>
             <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              Encodes relative token distances using complex rotation matrices instead of fixed absolute embeddings, enhancing long context extrapolation.
+              Compresses KV-cache memory via shared key/value heads while dispatching PyTorch Scaled Dot-Product Attention (FlashAttention backend).
             </p>
           </div>
 
           <div style={{ padding: '1rem', background: 'rgba(255,255,255,0.02)', borderRadius: '12px', border: '1px solid var(--border-subtle)' }}>
-            <h3 style={{ color: '#ec4899', marginBottom: '0.4rem' }}>RMSNorm & SwiGLU</h3>
+            <h3 style={{ color: '#ec4899', marginBottom: '0.4rem' }}>DoRA & Multi-LoRA Blending</h3>
             <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              Implements Root Mean Square normalization for training stability alongside Swish-Gated linear units for expressive non-linear representations.
+              Supports Weight-Decomposed Low-Rank Adaptation (DoRA) and LoRA-Hub style dynamic blending across domains for cross-disciplinary queries.
             </p>
           </div>
 
           <div style={{ padding: '1rem', background: 'rgba(255,255,255,0.02)', borderRadius: '12px', border: '1px solid var(--border-subtle)' }}>
-            <h3 style={{ color: '#06b6d4', marginBottom: '0.4rem' }}>KV Caching</h3>
+            <h3 style={{ color: '#06b6d4', marginBottom: '0.4rem' }}>Hybrid BM25 RAG & SSE</h3>
             <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              Maintains Key-Value state in memory across generation steps, eliminating redundant computations and enabling real-time token streaming.
+              Grounds every domain card and Q&A response with verifiable citations from per-domain knowledge stores and real-time token streaming.
             </p>
           </div>
         </div>

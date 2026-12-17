@@ -137,8 +137,8 @@ class WebDevTokenizer:
             for word, freq in word_freqs.items()
         }
         
-        # Get all unique characters
-        chars = set()
+        # Get all unique characters (always include newline/tab/indent markers)
+        chars = {'Ċ', 'Ĉ', 'Ġ', '</w>'}
         for word in word_freqs.keys():
             chars.update(word)
         

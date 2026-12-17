@@ -1,0 +1,14 @@
+[
+  {
+    "title": "FastAPI & React Streaming Architecture",
+    "tags": [
+      "fastapi",
+      "react",
+      "sse",
+      "streaming",
+      "api",
+      "rest"
+    ],
+    "content": "FastAPI serves real-time LLM token streams via `StreamingResponse(generator(), media_type='text/event-stream')`. On the React frontend, consume streams incrementally using `fetch()` with `response.body.getReader()` and `TextDecoder` instead of EventSource when sending POST JSON payloads."
+  }
+]

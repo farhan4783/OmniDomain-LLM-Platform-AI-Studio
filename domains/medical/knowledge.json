@@ -1,0 +1,35 @@
+[
+  {
+    "title": "Diabetic Ketoacidosis (DKA) Protocol",
+    "tags": [
+      "diabetes",
+      "dka",
+      "insulin",
+      "potassium",
+      "endocrine"
+    ],
+    "content": "DKA diagnostic triad: hyperglycemia (>250 mg/dL), metabolic acidosis (pH < 7.3, HCO3 < 18), and ketonemia/ketonuria. Management priority: (1) IV 0.9% NaCl resuscitation, (2) Check serum K+ before insulin; hold insulin and replete K+ if <3.3 mEq/L, (3) IV regular insulin 0.1 U/kg/hr, (4) Add D5 0.45% NaCl when glucose <= 200 mg/dL until anion gap closes."
+  },
+  {
+    "title": "Sepsis & Septic Shock 1-Hour Bundle",
+    "tags": [
+      "sepsis",
+      "shock",
+      "lactate",
+      "antibiotics",
+      "vasopressors"
+    ],
+    "content": "Surviving Sepsis 1-Hour Bundle: Measure lactate, obtain blood cultures before antibiotics, administer broad-spectrum IV antibiotics, infuse 30 mL/kg crystalloid for hypotension or lactate >=4 mmol/L, and initiate norepinephrine if MAP < 65 mmHg."
+  },
+  {
+    "title": "Hypertensive Emergency Pharmacology",
+    "tags": [
+      "hypertension",
+      "nicardipine",
+      "labetalol",
+      "icu",
+      "bp"
+    ],
+    "content": "Hypertensive emergency (>180/120 mmHg with acute end-organ damage) requires ICU admission and titratable IV agents (Nicardipine, Clevidipine, Labetalol). Lower MAP by max 20-25% in hour 1 (except aortic dissection which requires rapid SBP < 120 mmHg and HR < 60 bpm)."
+  }
+]

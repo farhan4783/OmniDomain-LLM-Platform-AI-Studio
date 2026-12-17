@@ -1,0 +1,25 @@
+[
+  {
+    "title": "API Security: BOLA, SSRF, SQLi & JWT Hardening",
+    "tags": [
+      "api",
+      "jwt",
+      "ssrf",
+      "sqli",
+      "owasp",
+      "oauth"
+    ],
+    "content": "OWASP API Top 10 defenses: (1) Enforce object-level authorization on every record access (prevent BOLA/IDOR); (2) Use parameterized SQL queries exclusively; (3) Restrict JWT algorithms explicitly and validate exp/iss/aud; (4) Block internal RFC1918 and cloud metadata IPs (169.254.169.254) for outbound webhooks to prevent SSRF."
+  },
+  {
+    "title": "Zero-Trust Network Architecture",
+    "tags": [
+      "zero-trust",
+      "iam",
+      "mfa",
+      "mtls",
+      "segmentation"
+    ],
+    "content": "NIST SP 800-207 Zero-Trust principles: Never trust implicitly based on network location; verify every request using mTLS, short-lived identity tokens, device posture checks, and micro-segmented least-privilege policies."
+  }
+]

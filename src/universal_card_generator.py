@@ -10,6 +10,7 @@ from typing import List, Dict, Optional, Any
 import torch
 
 from domain_manager import get_domain_manager, DomainManager
+from rag_engine import get_rag_engine, DomainRAGEngine
 from ai_engine import WebDevAIEngine
 
 
@@ -111,13 +112,21 @@ DOMAIN_KNOWLEDGE_BASES: Dict[str, Dict[str, Any]] = {
 
 
 class UniversalCardGenerator:
-    """Universal schema-driven card generator for all supported domains"""
+    """Universal schema-driven card generator with RAG grounding and multi-domain routing."""
 
-    def __init__(self, model=None, tokenizer=None, device="cpu", domain_manager: Optional[DomainManager] = None):
+    def __init__(
+        self,
+        model=None,
+        tokenizer=None,
+        device="cpu",
+        domain_manager: Optional[DomainManager] = None,
+        rag_engine: Optional[DomainRAGEngine] = None,
+    ):
         self.model = model
         self.tokenizer = tokenizer
         self.device = device
         self.domain_manager = domain_manager or get_domain_manager(model=model, device=device)
+        self.rag_engine = rag_engine or get_rag_engine()
         self.webdev_engine = WebDevAIEngine(neural_model=model, tokenizer=tokenizer, device=device)
 
     def generate_card(
@@ -130,36 +139,69 @@ class UniversalCardGenerator:
         **kwargs
     ) -> Dict[str, Any]:
         """
-        Generate a structured, schema-compliant knowledge card for any domain.
+        Generate a structured, RAG-grounded knowledge card for any domain.
+        Supports domain_id='auto' for automatic semantic routing & multi-domain blending.
         """
         clean_topic = topic.strip()
-        active_domain = domain_id or self.domain_manager.active_domain_id
+        detected_domains: Dict[str, float] = {}
+
+        if domain_id == "auto":
+            active_domain, detected_domains = self.domain_manager.route_query(
+                clean_topic, apply_blend=True
+            )
+        else:
+            active_domain = domain_id or self.domain_manager.active_domain_id
+            detected_domains = {active_domain: 1.0}
+
         domain_cfg = self.domain_manager.get_domain_config(active_domain)
-        
         display_name = domain_cfg.get("display_name", active_domain.title())
         sections_def = domain_cfg.get("card_sections", [])
         c_type = card_type or (domain_cfg.get("card_types", ["concept"])[0])
-        title = f"{clean_topic.title()} - {c_type.replace('_', ' ').title()}"
+
+        # Retrieve grounded citations via Hybrid RAG
+        rag_hits = self.rag_engine.retrieve_multi_domain(
+            clean_topic, detected_domains, top_k=3
+        )
+        sources = [
+            {
+                "domain_id": h["domain_id"],
+                "title": h["title"],
+                "source": h["source"],
+                "score": h.get("weighted_score", h["score"]),
+                "snippet": h["snippet"],
+            }
+            for h in rag_hits
+        ]
 
         # 1. Check specialized domain knowledge base
         kb_entry = self._find_kb_topic(active_domain, clean_topic)
         if kb_entry:
-            return self._build_card_from_kb(clean_topic, active_domain, display_name, c_type, kb_entry, sections_def)
+            card = self._build_card_from_kb(clean_topic, active_domain, display_name, c_type, kb_entry, sections_def)
+            card["detected_domains"] = detected_domains
+            card["sources"] = sources
+            return card
 
-        # 2. If domain is webdev, use webdev engine
-        if active_domain == "webdev":
+        # 2. If domain is webdev and single-domain, use webdev engine + attach RAG sources
+        if active_domain == "webdev" and len(detected_domains) <= 1:
             card = self.webdev_engine.generate_card(
                 topic=clean_topic,
                 card_type=c_type,
                 max_length=max_length,
-                temperature=temperature
+                temperature=temperature,
             )
             card["domain_id"] = "webdev"
             card["domain_name"] = display_name
+            card["detected_domains"] = detected_domains
+            card["sources"] = sources
             return card
 
-        # 3. Dynamic schema-driven synthesis for any domain
-        return self._synthesize_generic_domain_card(clean_topic, active_domain, display_name, c_type, sections_def)
+        # 3. Grounded schema-driven synthesis (integrates RAG hits + cross-domain context)
+        card = self._synthesize_generic_domain_card(
+            clean_topic, active_domain, display_name, c_type, sections_def, rag_hits=rag_hits, detected_domains=detected_domains
+        )
+        card["detected_domains"] = detected_domains
+        card["sources"] = sources
+        return card
 
     def _find_kb_topic(self, domain_id: str, topic: str) -> Optional[Dict[str, Any]]:
         """Look up known topics in domain knowledge repository"""
@@ -219,31 +261,56 @@ class UniversalCardGenerator:
         domain_id: str,
         domain_name: str,
         card_type: str,
-        sections_def: List[Dict[str, Any]]
+        sections_def: List[Dict[str, Any]],
+        rag_hits: Optional[List[Dict[str, Any]]] = None,
+        detected_domains: Optional[Dict[str, float]] = None,
     ) -> Dict[str, Any]:
-        """Dynamically generate card content adhering to the domain's section definitions"""
+        """Dynamically generate card content grounded with retrieved RAG evidence."""
         topic_title = topic.title()
         markdown_sections = []
         code_examples = []
+        rag_hits = rag_hits or []
+
+        if detected_domains and len(detected_domains) > 1:
+            blend_summary = ", ".join(
+                f"**{d.upper()}** ({int(w * 100)}%)" for d, w in detected_domains.items()
+            )
+            markdown_sections.append(f"> 🔀 **Cross-Domain Blend Active**: {blend_summary}")
 
         for i, sec in enumerate(sections_def):
             sec_id = sec.get("id")
             sec_title = sec.get("title", sec_id.title())
             sec_type = sec.get("type", "markdown")
 
-            if i == 0 or sec_type == "markdown":
+            if i == 0 and rag_hits:
+                lead = rag_hits[0]["content"]
                 markdown_sections.append(
                     f"### 📘 {sec_title}\n"
-                    f"{topic_title} is a critical subject in {domain_name}. "
-                    f"Understanding its core principles enables practitioners to achieve reliable, standard-compliant results and informed decision-making."
+                    f"{lead}"
                 )
+            elif i == 0 or sec_type == "markdown":
+                extra = rag_hits[min(i, len(rag_hits) - 1)]["snippet"] if rag_hits else ""
+                body = (
+                    f"{topic_title} is a core discipline within **{domain_name}**. "
+                    f"Applying structured methodology and domain-verified standards ensures accurate, auditable outcomes."
+                )
+                if extra:
+                    body += f"\n\n**Grounded Context**: {extra}"
+                markdown_sections.append(f"### 📘 {sec_title}\n{body}")
             elif sec_type == "list":
-                markdown_sections.append(
-                    f"### 🎯 {sec_title}\n"
-                    f"- **Standard Practice**: Apply evidence-based and verified protocols when analyzing {topic_title}.\n"
-                    f"- **Verification**: Ensure multi-factor validation and peer review before deploying changes.\n"
-                    f"- **Risk Control**: Identify boundary conditions and failure modes early in the lifecycle."
-                )
+                rag_bullets = [
+                    f"- **[{h['domain_id'].upper()}] {h['title']}**: {h['snippet']}"
+                    for h in rag_hits[:3]
+                ]
+                if rag_bullets:
+                    markdown_sections.append(f"### 🎯 {sec_title}\n" + "\n".join(rag_bullets))
+                else:
+                    markdown_sections.append(
+                        f"### 🎯 {sec_title}\n"
+                        f"- **Standard Practice**: Apply evidence-based and verified protocols when analyzing {topic_title}.\n"
+                        f"- **Verification**: Ensure multi-factor validation and peer review before deploying changes.\n"
+                        f"- **Risk Control**: Identify boundary conditions and failure modes early in the lifecycle."
+                    )
             elif sec_type == "code":
                 lang = sec.get("language", "text")
                 sample_block = f"# Domain configuration / specification for {topic_title}\ntopic: \"{topic_title}\"\ndomain: \"{domain_id}\"\nstatus: verified"
@@ -258,7 +325,7 @@ class UniversalCardGenerator:
             "title": f"{topic_title} - {domain_name} Guide",
             "category": domain_name,
             "content": "\n\n".join(markdown_sections),
-            "code_examples": code_examples
+            "code_examples": code_examples,
         }
 
     def generate_batch(self, topics: List[str], domain_id: Optional[str] = None, **kwargs) -> List[Dict[str, Any]]:

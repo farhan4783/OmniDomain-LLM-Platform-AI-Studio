@@ -1,0 +1,24 @@
+[
+  {
+    "title": "Value at Risk (VaR) & Expected Shortfall (CVaR)",
+    "tags": [
+      "var",
+      "cvar",
+      "risk",
+      "portfolio",
+      "quant"
+    ],
+    "content": "VaR estimates the maximum expected loss over a target horizon at a given confidence level (e.g., 99% 1-day VaR). Expected Shortfall (CVaR) improves on VaR under Basel III FRTB by averaging tail losses beyond the VaR cutoff, ensuring subadditivity."
+  },
+  {
+    "title": "Discounted Cash Flow (DCF) & WACC Modeling",
+    "tags": [
+      "dcf",
+      "wacc",
+      "valuation",
+      "ufcf",
+      "terminal value"
+    ],
+    "content": "Unlevered Free Cash Flow = EBIT*(1-t) + D&A - Capex - Change in NWC. Discount projected UFCF and Terminal Value (Gordon Growth or Exit Multiple) by WACC = (E/V)*Re + (D/V)*Rd*(1-t). Always run sensitivity tables across WACC and terminal growth."
+  }
+]

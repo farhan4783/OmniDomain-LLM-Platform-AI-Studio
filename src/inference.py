@@ -3,13 +3,15 @@ Inference utilities for the Web Development LLM
 """
 
 import torch
-from typing import List, Optional
+from typing import List, Optional, Dict, Any, Iterator
 from pathlib import Path
 
 from model import WebDevLLM
 from tokenizer import WebDevTokenizer
 from config import ModelConfig, InferenceConfig, DataConfig
 from ai_engine import WebDevAIEngine
+from domain_manager import get_domain_manager
+from rag_engine import get_rag_engine
 
 
 class InferenceEngine:
@@ -27,6 +29,8 @@ class InferenceEngine:
             self.model.eval()
         self.tokenizer = tokenizer
         self.ai_engine = WebDevAIEngine(neural_model=self.model, tokenizer=self.tokenizer, device=self.device)
+        self.domain_manager = get_domain_manager(model=self.model, device=self.device)
+        self.rag_engine = get_rag_engine()
     
     @torch.no_grad()
     def generate(
@@ -78,6 +82,152 @@ class InferenceEngine:
             return [self.ai_engine.answer_question(q)]
             
         return [self.ai_engine.answer_question(prompt)]
+
+    def generate_grounded(
+        self,
+        prompt: str,
+        domain_id: Optional[str] = "auto",
+        max_length: int = 512,
+        temperature: float = 0.7,
+        top_k: int = 50,
+        top_p: float = 0.95,
+        mode: str = "hybrid",
+    ) -> Dict[str, Any]:
+        """
+        Generate domain-routed, RAG-grounded responses.
+        mode='neural': strictly samples from the PyTorch neural transformer.
+        mode='hybrid': combines Semantic Domain Routing + Hybrid BM25 RAG + synthesis.
+        """
+        clean_prompt = prompt.strip()
+        if domain_id == "auto" or domain_id is None:
+            primary_domain, detected_domains = self.domain_manager.route_query(
+                clean_prompt, apply_blend=(mode == "neural")
+            )
+        else:
+            primary_domain = domain_id
+            detected_domains = {domain_id: 1.0}
+
+        rag_hits = self.rag_engine.retrieve_multi_domain(
+            clean_prompt, detected_domains, top_k=3
+        )
+        sources = [
+            {
+                "domain_id": h["domain_id"],
+                "title": h["title"],
+                "source": h["source"],
+                "score": h.get("weighted_score", h["score"]),
+                "snippet": h["snippet"],
+            }
+            for h in rag_hits
+        ]
+
+        if mode == "neural" and self.model is not None and self.tokenizer is not None:
+            text = self.generate(
+                prompt=clean_prompt,
+                max_length=max_length,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                use_neural=True,
+            )[0]
+            return {
+                "generated_text": text,
+                "domain_id": primary_domain,
+                "detected_domains": detected_domains,
+                "sources": sources,
+                "mode": "neural",
+            }
+
+        # Hybrid RAG + Domain Synthesis
+        if rag_hits and (primary_domain != "webdev" or len(detected_domains) > 1):
+            cfg = self.domain_manager.get_domain_config(primary_domain)
+            domain_title = cfg.get("display_name", primary_domain.title())
+            lines = [f"### {cfg.get('icon', '🌐')} {domain_title} — Grounded Response"]
+            if len(detected_domains) > 1:
+                blend_str = ", ".join(f"{d.upper()} ({int(w*100)}%)" for d, w in detected_domains.items())
+                lines.append(f"*Cross-Domain Routing Active: {blend_str}*")
+            for idx, hit in enumerate(rag_hits, 1):
+                lines.append(f"\n#### {idx}. {hit['title']} (`{hit['domain_id']}`)")
+                lines.append(hit["content"])
+            text = "\n".join(lines)
+        else:
+            text = self.generate(
+                prompt=clean_prompt,
+                max_length=max_length,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                use_neural=False,
+            )[0]
+            if rag_hits:
+                text += "\n\n---\n**Grounded References:**\n" + "\n".join(
+                    f"- **{h['title']}** (`{h['domain_id']}`)" for h in rag_hits
+                )
+
+        return {
+            "generated_text": text,
+            "domain_id": primary_domain,
+            "detected_domains": detected_domains,
+            "sources": sources,
+            "mode": "hybrid",
+        }
+
+    def stream_generate(
+        self,
+        prompt: str,
+        domain_id: Optional[str] = "auto",
+        max_length: int = 256,
+        temperature: float = 0.7,
+        top_k: int = 50,
+        top_p: float = 0.95,
+        mode: str = "hybrid",
+    ) -> Iterator[Dict[str, Any]]:
+        """Yield incremental streaming chunks for SSE endpoints."""
+        if mode == "neural" and self.model is not None and self.tokenizer is not None:
+            input_ids = torch.tensor(
+                self.tokenizer.encode(prompt, add_special_tokens=True),
+                dtype=torch.long,
+                device=self.device,
+            ).unsqueeze(0)
+            eos_id = self.tokenizer.special_token_ids.get("eos_token")
+            for next_tok in self.model.stream_generate(
+                input_ids=input_ids,
+                max_length=max_length,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                eos_token_id=eos_id,
+            ):
+                tok_id = int(next_tok[0, 0].item())
+                token_str = self.tokenizer.decode([tok_id], skip_special_tokens=True)
+                if token_str:
+                    yield {"type": "token", "content": token_str + " "}
+            yield {"type": "done"}
+            return
+
+        result = self.generate_grounded(
+            prompt=prompt,
+            domain_id=domain_id,
+            max_length=max_length,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            mode=mode,
+        )
+        yield {
+            "type": "meta",
+            "domain_id": result["domain_id"],
+            "detected_domains": result["detected_domains"],
+            "sources": result["sources"],
+        }
+        words = result["generated_text"].split(" ")
+        chunk_size = 4
+        for i in range(0, len(words), chunk_size):
+            piece = " ".join(words[i : i + chunk_size])
+            if i + chunk_size < len(words):
+                piece += " "
+            yield {"type": "token", "content": piece}
+        yield {"type": "done"}
     
     def complete_code(self, code_snippet: str, max_length: int = 256) -> str:
         """Complete a code snippet accurately"""
@@ -102,15 +252,17 @@ class InferenceEngine:
         # Load tokenizer
         tokenizer = WebDevTokenizer.load(DataConfig.tokenizer_dir)
         
-        # Create model
+        # Create model matching checkpoint dimensions
         model = WebDevLLM(
             vocab_size=model_cfg.get('vocab_size', len(tokenizer)),
             d_model=model_cfg.get('d_model', ModelConfig.d_model),
             n_layers=model_cfg.get('n_layers', ModelConfig.n_layers),
             n_heads=model_cfg.get('n_heads', ModelConfig.n_heads),
+            n_kv_heads=model_cfg.get('n_kv_heads', model_cfg.get('n_heads', ModelConfig.n_heads)),
             d_ff=model_cfg.get('d_ff', ModelConfig.d_ff),
             max_seq_length=model_cfg.get('max_seq_length', ModelConfig.max_seq_length),
             dropout=model_cfg.get('dropout', ModelConfig.dropout),
+            use_sdpa=model_cfg.get('use_sdpa', ModelConfig.use_sdpa),
         )
         
         # Load weights

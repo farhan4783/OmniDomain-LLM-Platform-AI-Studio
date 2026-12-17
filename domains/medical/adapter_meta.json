@@ -1,0 +1,15 @@
+{
+  "domain": "medical",
+  "mode": "dora",
+  "rank": 16,
+  "alpha": 32.0,
+  "epochs": 2,
+  "samples": 5,
+  "trainable_params": 67584,
+  "total_params": 5773568,
+  "trainable_pct": 1.1706,
+  "final_train_loss": 8.1519,
+  "final_val_loss": 8.1421,
+  "val_perplexity": 3436.18,
+  "updated_at": "2026-12-17T11:05:54Z"
+}

@@ -14,9 +14,11 @@ class ModelConfig:
     d_model = 768  # Embedding dimension
     n_layers = 12  # Number of transformer layers
     n_heads = 12  # Number of attention heads
+    n_kv_heads = 4  # Grouped-Query Attention (GQA) KV heads (set equal to n_heads for MHA)
     d_ff = 3072  # Feed-forward dimension (4 * d_model)
     max_seq_length = 1024  # Maximum sequence length
     dropout = 0.1
+    use_sdpa = True  # Use PyTorch Scaled Dot-Product Attention (FlashAttention backend)
     
     # Special tokens
     pad_token = "<PAD>"

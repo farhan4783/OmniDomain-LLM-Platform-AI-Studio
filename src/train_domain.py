@@ -1,27 +1,32 @@
 """
-Universal Domain Training & Fine-Tuning Script
+Universal Domain Training & Fine-Tuning Script (LoRA & DoRA)
 Allows fine-tuning the base transformer model for any vertical domain
-(Healthcare, Legal, Finance, Cybersecurity, Education, etc.) using LoRA or full-rank SFT.
+(Healthcare, Legal, Finance, Cybersecurity, Education, etc.) using:
+- LoRA or DoRA (Weight-Decomposed Low-Rank Adaptation)
+- Prompt-Masked Supervised Fine-Tuning (SFT)
+- Cosine LR Schedule with Linear Warmup & Gradient Accumulation
+- Automatic Validation Split & Perplexity Tracking
 """
 
 import argparse
 import json
-import os
+import math
 import sys
+import time
 from pathlib import Path
+from typing import Optional
 import torch
 import torch.nn as nn
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, random_split
 from tqdm import tqdm
 
-# Ensure src is on path
 current_dir = Path(__file__).parent
 if str(current_dir) not in sys.path:
     sys.path.insert(0, str(current_dir))
 
 from model import WebDevLLM
 from tokenizer import WebDevTokenizer
-from config import ModelConfig, TrainingConfig, DataConfig, SystemConfig
+from config import ModelConfig, DataConfig
 from lora import apply_lora_to_model, get_lora_state_dict, print_trainable_parameters
 
 
@@ -39,18 +44,18 @@ class DomainSFTDataset(Dataset):
     def _load_data(self, data_path: Path):
         samples = []
         path = Path(data_path)
-        
+
         if not path.exists():
-            print(f"Dataset path {path} does not exist. Generating synthetic fallback samples...")
+            print(f"Dataset path {path} does not exist. Generating fallback samples...")
             return self._generate_fallback_samples()
 
-        if path.suffix == '.jsonl':
-            with open(path, 'r', encoding='utf-8') as f:
+        if path.suffix == ".jsonl":
+            with open(path, "r", encoding="utf-8") as f:
                 for line in f:
                     if line.strip():
                         samples.append(json.loads(line))
-        elif path.suffix == '.json':
-            with open(path, 'r', encoding='utf-8') as f:
+        elif path.suffix == ".json":
+            with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, list):
                     samples = data
@@ -59,18 +64,17 @@ class DomainSFTDataset(Dataset):
         return samples
 
     def _generate_fallback_samples(self):
-        """Generate demo samples if user hasn't supplied dataset file yet"""
         return [
             {
                 "instruction": "Explain the primary diagnostic indicator.",
                 "input": "Patient presents with persistent severe symptoms.",
-                "output": "Clinical assessment requires evaluating vital signs, baseline blood chemistry, and immediate diagnostic imaging."
+                "output": "Clinical assessment requires evaluating vital signs, baseline blood chemistry, and immediate diagnostic imaging.",
             },
             {
                 "instruction": "Outline risk mitigation protocols.",
                 "input": "Critical compliance and operational boundaries.",
-                "output": "Enforce strict verification checkpoints, audit logging, and peer-reviewed safety procedures."
-            }
+                "output": "Enforce strict verification checkpoints, audit logging, and peer-reviewed safety procedures.",
+            },
         ]
 
     def __len__(self):
@@ -78,7 +82,7 @@ class DomainSFTDataset(Dataset):
 
     def __getitem__(self, idx: int):
         item = self.samples[idx]
-        
+
         instruction = item.get("instruction", item.get("prompt", ""))
         inp = item.get("input", "")
         output = item.get("output", item.get("response", item.get("text", "")))
@@ -91,22 +95,17 @@ class DomainSFTDataset(Dataset):
         prompt_tokens = self.tokenizer.encode(prompt, add_special_tokens=False)
         output_tokens = self.tokenizer.encode(output, add_special_tokens=False)
 
-        # BOS + prompt + output + EOS
         bos_id = self.tokenizer.special_token_ids.get("bos_token", 2)
         eos_id = self.tokenizer.special_token_ids.get("eos_token", 3)
         pad_id = self.tokenizer.special_token_ids.get("pad_token", 0)
 
         input_ids = [bos_id] + prompt_tokens + output_tokens + [eos_id]
-        
-        # Mask prompt tokens in labels with -100 so loss is computed ONLY on the assistant's answer
         labels = [-100] * (1 + len(prompt_tokens)) + output_tokens + [eos_id]
 
-        # Truncate to max_length
         if len(input_ids) > self.max_length:
-            input_ids = input_ids[:self.max_length]
-            labels = labels[:self.max_length]
+            input_ids = input_ids[: self.max_length]
+            labels = labels[: self.max_length]
 
-        # Padding
         pad_len = self.max_length - len(input_ids)
         if pad_len > 0:
             attention_mask = [1] * len(input_ids) + [0] * pad_len
@@ -118,8 +117,19 @@ class DomainSFTDataset(Dataset):
         return {
             "input_ids": torch.tensor(input_ids, dtype=torch.long),
             "attention_mask": torch.tensor(attention_mask, dtype=torch.long),
-            "labels": torch.tensor(labels, dtype=torch.long)
+            "labels": torch.tensor(labels, dtype=torch.long),
         }
+
+
+def _build_warmup_cosine_scheduler(optimizer, total_steps: int, warmup_steps: int):
+    """Linear warmup followed by cosine decay down to 10% LR."""
+    def lr_lambda(current_step: int):
+        if current_step < warmup_steps:
+            return float(current_step + 1) / float(max(1, warmup_steps))
+        progress = float(current_step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+        return max(0.1, 0.5 * (1.0 + math.cos(math.pi * min(progress, 1.0))))
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
 
 def train_domain(
@@ -129,14 +139,18 @@ def train_domain(
     batch_size: int = 8,
     learning_rate: float = 3e-4,
     use_lora: bool = True,
+    use_dora: bool = False,
     lora_rank: int = 16,
     lora_alpha: float = 32.0,
-    device: str = "cpu"
+    grad_accum: int = 1,
+    target_modules: Optional[list] = None,
+    device: str = "cpu",
 ):
-    """Fine-tune the model for a designated domain"""
+    """Fine-tune the model for a designated domain using LoRA or DoRA."""
+    mode_label = "DoRA" if (use_lora and use_dora) else ("LoRA" if use_lora else "Full-SFT")
     print(f"\n{'='*60}")
-    print(f"🚀 Starting Domain Fine-Tuning for: [{domain.upper()}]")
-    print(f"Device: {device} | LoRA: {use_lora} (r={lora_rank}, alpha={lora_alpha}) | Epochs: {epochs}")
+    print(f"🚀 Domain Fine-Tuning: [{domain.upper()}] | Mode: {mode_label}")
+    print(f"Device: {device} | Rank={lora_rank} | Alpha={lora_alpha} | Epochs={epochs}")
     print(f"{'='*60}\n")
 
     domains_dir = Path(__file__).parent.parent / "domains" / domain
@@ -147,7 +161,10 @@ def train_domain(
     if not (tokenizer_path / "vocab.json").exists():
         print("Tokenizer not found, creating baseline tokenizer...")
         tokenizer = WebDevTokenizer(vocab_size=ModelConfig.vocab_size)
-        tokenizer.train(["Hello world", "Function test", "Clinical diagnosis", "Financial report"], verbose=False)
+        tokenizer.train(
+            ["Hello world", "Function test", "Clinical diagnosis", "Financial report"],
+            verbose=False,
+        )
         tokenizer.save(tokenizer_path)
     else:
         tokenizer = WebDevTokenizer.load(tokenizer_path)
@@ -157,6 +174,7 @@ def train_domain(
     d_model = ModelConfig.d_model
     n_layers = ModelConfig.n_layers
     n_heads = ModelConfig.n_heads
+    n_kv_heads = getattr(ModelConfig, "n_kv_heads", n_heads)
     d_ff = ModelConfig.d_ff
     max_seq_length = ModelConfig.max_seq_length
 
@@ -169,6 +187,7 @@ def train_domain(
                 d_model = m_cfg.get("d_model", d_model)
                 n_layers = m_cfg.get("n_layers", n_layers)
                 n_heads = m_cfg.get("n_heads", n_heads)
+                n_kv_heads = m_cfg.get("n_kv_heads", n_heads)
                 d_ff = m_cfg.get("d_ff", d_ff)
                 max_seq_length = m_cfg.get("max_seq_length", max_seq_length)
         except Exception as e:
@@ -179,9 +198,10 @@ def train_domain(
         d_model=d_model,
         n_layers=n_layers,
         n_heads=n_heads,
+        n_kv_heads=n_kv_heads,
         d_ff=d_ff,
         max_seq_length=max_seq_length,
-        dropout=0.05
+        dropout=0.05,
     )
 
     if ckpt is not None:
@@ -195,82 +215,157 @@ def train_domain(
 
     model.to(device)
 
-    # 3. Apply LoRA (Parameter-Efficient Domain Adapter)
+    # 3. Apply LoRA / DoRA
     if use_lora:
-        apply_lora_to_model(model, target_modules=["W_q", "W_v"], rank=lora_rank, alpha=lora_alpha)
+        targets = target_modules or ["W_q", "W_v"]
+        apply_lora_to_model(
+            model,
+            target_modules=targets,
+            rank=lora_rank,
+            alpha=lora_alpha,
+            use_dora=use_dora,
+        )
         print_trainable_parameters(model)
-        optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=learning_rate)
+        trainable_params = [p for p in model.parameters() if p.requires_grad]
+        optimizer = torch.optim.AdamW(trainable_params, lr=learning_rate, weight_decay=0.01)
     else:
-        optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01)
 
-    # 4. Prepare Dataset
+    trainable_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    total_count = sum(p.numel() for p in model.parameters())
+
+    # 4. Prepare Dataset & Optional Validation Split
     if data_path is None:
         data_path = domains_dir / "train.jsonl"
 
-    dataset = DomainSFTDataset(Path(data_path), tokenizer=tokenizer, max_length=ModelConfig.max_seq_length)
-    dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+    full_dataset = DomainSFTDataset(
+        Path(data_path), tokenizer=tokenizer, max_length=max_seq_length
+    )
+
+    val_loader = None
+    if len(full_dataset) >= 5:
+        val_size = max(1, int(0.2 * len(full_dataset)))
+        train_size = len(full_dataset) - val_size
+        gen = torch.Generator().manual_seed(42)
+        train_ds, val_ds = random_split(full_dataset, [train_size, val_size], generator=gen)
+        train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True)
+        val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
+    else:
+        train_loader = DataLoader(full_dataset, batch_size=batch_size, shuffle=True)
+
+    total_optim_steps = max(1, (len(train_loader) * epochs) // max(1, grad_accum))
+    warmup_steps = max(1, int(0.1 * total_optim_steps))
+    scheduler = _build_warmup_cosine_scheduler(optimizer, total_optim_steps, warmup_steps)
 
     # 5. Training Loop
     criterion = nn.CrossEntropyLoss(ignore_index=-100)
-    model.train()
+    final_train_loss = 0.0
+    final_val_loss = None
 
     for epoch in range(epochs):
+        model.train()
         epoch_loss = 0.0
         num_batches = 0
-        pbar = tqdm(dataloader, desc=f"Epoch {epoch + 1}/{epochs}")
+        optimizer.zero_grad()
+        pbar = tqdm(train_loader, desc=f"Epoch {epoch + 1}/{epochs}")
 
-        for batch in pbar:
+        for step_idx, batch in enumerate(pbar):
             input_ids = batch["input_ids"].to(device)
             attention_mask = batch["attention_mask"].to(device)
             labels = batch["labels"].to(device)
 
-            optimizer.zero_grad()
             logits = model(input_ids, attention_mask=attention_mask)
-
-            # Shift logits and labels for next token prediction
             shift_logits = logits[..., :-1, :].contiguous()
             shift_labels = labels[..., 1:].contiguous()
 
             loss = criterion(
                 shift_logits.view(-1, shift_logits.size(-1)),
-                shift_labels.view(-1)
+                shift_labels.view(-1),
             )
+            scaled_loss = loss / max(1, grad_accum)
+            scaled_loss.backward()
 
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            optimizer.step()
+            if (step_idx + 1) % max(1, grad_accum) == 0 or (step_idx + 1) == len(train_loader):
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                optimizer.step()
+                scheduler.step()
+                optimizer.zero_grad()
 
             epoch_loss += loss.item()
             num_batches += 1
-            pbar.set_postfix({"loss": f"{loss.item():.4f}"})
+            pbar.set_postfix({
+                "loss": f"{loss.item():.4f}",
+                "lr": f"{optimizer.param_groups[0]['lr']:.2e}",
+            })
 
-        avg_loss = epoch_loss / max(num_batches, 1)
-        print(f"Epoch {epoch + 1} completed — Average Loss: {avg_loss:.4f}")
+        final_train_loss = epoch_loss / max(num_batches, 1)
+        msg = f"Epoch {epoch + 1} — Train Loss: {final_train_loss:.4f}"
 
-    # 6. Save Domain Artifacts
+        if val_loader is not None:
+            model.eval()
+            v_loss = 0.0
+            v_batches = 0
+            with torch.no_grad():
+                for v_batch in val_loader:
+                    v_ids = v_batch["input_ids"].to(device)
+                    v_mask = v_batch["attention_mask"].to(device)
+                    v_lbl = v_batch["labels"].to(device)
+                    v_logits = model(v_ids, attention_mask=v_mask)
+                    s_logits = v_logits[..., :-1, :].contiguous()
+                    s_lbl = v_lbl[..., 1:].contiguous()
+                    v_loss += criterion(s_logits.view(-1, s_logits.size(-1)), s_lbl.view(-1)).item()
+                    v_batches += 1
+            final_val_loss = v_loss / max(v_batches, 1)
+            val_ppl = math.exp(min(final_val_loss, 20.0))
+            msg += f" | Val Loss: {final_val_loss:.4f} | Val PPL: {val_ppl:.2f}"
+
+        print(msg)
+
+    # 6. Save Domain Artifacts & Metadata
+    meta = {
+        "domain": domain,
+        "mode": "dora" if (use_lora and use_dora) else ("lora" if use_lora else "full"),
+        "rank": lora_rank if use_lora else None,
+        "alpha": lora_alpha if use_lora else None,
+        "epochs": epochs,
+        "samples": len(full_dataset),
+        "trainable_params": trainable_count,
+        "total_params": total_count,
+        "trainable_pct": round(100.0 * trainable_count / max(total_count, 1), 4),
+        "final_train_loss": round(final_train_loss, 4),
+        "final_val_loss": round(final_val_loss, 4) if final_val_loss is not None else None,
+        "val_perplexity": round(math.exp(min(final_val_loss, 20.0)), 2) if final_val_loss is not None else None,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+    with open(domains_dir / "adapter_meta.json", "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2)
+
     if use_lora:
         adapter_path = domains_dir / "adapter.pt"
         lora_weights = get_lora_state_dict(model)
         torch.save(lora_weights, adapter_path)
-        print(f"\n✅ LoRA Domain Adapter saved successfully to: {adapter_path}")
+        print(f"\n✅ {mode_label} Domain Adapter saved to: {adapter_path}")
     else:
         model_path = domains_dir / "checkpoint.pt"
         torch.save({"model_state_dict": model.state_dict()}, model_path)
-        print(f"\n✅ Domain Checkpoint saved successfully to: {model_path}")
+        print(f"\n✅ Domain Checkpoint saved to: {model_path}")
 
-    print(f"Domain [{domain.upper()}] is ready for serving and live inference!")
+    return meta
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Universal Domain Fine-Tuning for LLM")
-    parser.add_argument("--domain", type=str, default="medical", help="Domain identifier (medical, legal, finance, etc.)")
-    parser.add_argument("--data", type=str, default=None, help="Path to instruction JSON/JSONL dataset")
+    parser = argparse.ArgumentParser(description="Universal Domain Fine-Tuning (LoRA / DoRA)")
+    parser.add_argument("--domain", type=str, default="medical", help="Domain identifier")
+    parser.add_argument("--data", type=str, default=None, help="Path to JSON/JSONL dataset")
     parser.add_argument("--epochs", type=int, default=3, help="Number of training epochs")
     parser.add_argument("--batch_size", type=int, default=4, help="Batch size")
-    parser.add_argument("--lr", type=float, default=3e-4, help="Learning rate")
+    parser.add_argument("--lr", type=float, default=3e-4, help="Peak learning rate")
     parser.add_argument("--no_lora", action="store_true", help="Disable LoRA and train full model")
-    parser.add_argument("--rank", type=int, default=16, help="LoRA rank")
-    parser.add_argument("--alpha", type=float, default=32.0, help="LoRA alpha scaling factor")
+    parser.add_argument("--dora", action="store_true", help="Use DoRA (Weight-Decomposed LoRA)")
+    parser.add_argument("--rank", type=int, default=16, help="LoRA/DoRA rank")
+    parser.add_argument("--alpha", type=float, default=32.0, help="LoRA/DoRA alpha scaling")
+    parser.add_argument("--grad_accum", type=int, default=1, help="Gradient accumulation steps")
 
     args = parser.parse_args()
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -282,9 +377,11 @@ def main():
         batch_size=args.batch_size,
         learning_rate=args.lr,
         use_lora=not args.no_lora,
+        use_dora=args.dora,
         lora_rank=args.rank,
         lora_alpha=args.alpha,
-        device=device
+        grad_accum=args.grad_accum,
+        device=device,
     )
 
 

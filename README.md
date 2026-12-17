@@ -1,32 +1,37 @@
 # OmniDomain LLM Platform & AI Studio
 
-A modular, domain-adaptable transformer language model and AI studio. The project features an end-to-end Machine Learning pipeline supporting Low-Rank Adaptation (LoRA) for **any vertical field in day-to-day life** (Healthcare & Clinical Diagnosis, Legal & Compliance, Finance & Markets, Cybersecurity, EdTech, and Web Development), backed by a high-performance FastAPI server and a modern React Web Studio.
+A modular, domain-adaptable transformer language model and AI studio. The project features an end-to-end Machine Learning pipeline supporting **Grouped-Query Attention (GQA)**, **SDPA/FlashAttention**, **LoRA & DoRA (Weight-Decomposed Low-Rank Adaptation)**, **Semantic Cross-Domain Routing**, and **Hybrid BM25 RAG Grounding** for **any vertical field in day-to-day life** (Healthcare & Clinical Diagnosis, Legal & Compliance, Finance & Markets, Cybersecurity, EdTech, and Web Development), backed by a streaming FastAPI server and a modern React Web Studio.
+
+> See [upgrade.md](upgrade.md) for deep research background, architectural innovations, and the next-generation upgrade roadmap.
 
 ## Project Structure
 
 ```
 machine_learning/
-├── domains/                   # Declarative Domain Registry & Adapters
+├── domains/                   # Declarative Domain Registry, RAG Knowledge & Adapters
 │   ├── webdev/                # Web development manifest & knowledge
-│   ├── medical/               # Clinical medicine manifest, training data & LoRA adapter
-│   ├── legal/                 # Legal & statutory compliance manifest & data
-│   ├── finance/               # Financial modeling & market analytics manifest & data
-│   ├── cybersecurity/         # Threat intel & vulnerability defense manifest & data
-│   └── edtech/                # STEM tutoring & conceptual lessons manifest & data
+│   ├── medical/               # Clinical medicine manifest, RAG docs, SFT data & DoRA adapter
+│   ├── legal/                 # Legal & statutory compliance manifest, RAG docs & data
+│   ├── finance/               # Financial modeling & market analytics manifest, RAG docs & data
+│   ├── cybersecurity/         # Threat intel & vulnerability defense manifest, RAG docs & data
+│   └── edtech/                # STEM tutoring & conceptual lessons manifest, RAG docs & data
 ├── src/                       # Core ML & Adaptation source code
-│   ├── model.py               # Transformer architecture (RMSNorm, RoPE, SwiGLU, KV Cache, Top-p)
-│   ├── lora.py                # Parameter-Efficient Fine-Tuning (LoRA Linear Layers & Adapters)
-│   ├── domain_manager.py      # Domain discovery, hot-swapping & schema orchestration
-│   ├── universal_card_generator.py # Schema-driven multi-domain knowledge card generator
-│   ├── train_domain.py        # Universal domain SFT & LoRA training CLI
+│   ├── model.py               # Transformer (GQA, SDPA, RMSNorm, RoPE, SwiGLU, KV Cache, Streaming)
+│   ├── lora.py                # PEFT Engine: LoRA, DoRA & Multi-Adapter Weighted Blending
+│   ├── domain_router.py       # Semantic Multi-Domain Query Router
+│   ├── domain_manager.py      # Domain discovery, adapter hot-swapping & blending orchestrator
+│   ├── rag_engine.py          # Hybrid BM25 RAG Engine & dynamic knowledge ingestion
+│   ├── universal_card_generator.py # Schema-driven RAG-grounded knowledge card generator
+│   ├── train_domain.py        # Universal domain SFT + LoRA/DoRA training CLI
+│   ├── evaluator.py           # Perplexity, Distinct-n, Tokenizer fidelity & adapter evaluator
 │   ├── tokenizer.py           # Whitespace-preserving BPE tokenizer
 │   ├── dataset.py             # PyTorch Dataset & DataLoader pipelines
 │   ├── train.py               # Pretraining loop with AMP & gradient accumulation
 │   ├── config.py              # Architecture & training hyperparameters
 │   ├── card_generator.py      # Knowledge card generator interface
-│   └── inference.py           # Autoregressive neural generation & KV cache
+│   └── inference.py           # Grounded RAG + Autoregressive neural generation & streaming
 ├── data/
-│   ├── domain_data_gen.py     # Generates SFT instruction datasets for any domain
+│   ├── domain_data_gen.py     # Generates SFT instruction datasets & RAG docs for any domain
 │   ├── data_collector.py      # Scrapes documentation & builds corpus
 │   ├── preprocessor.py        # Text cleaning, normalization & dataset splits
 │   └── processed/             # train.json, val.json, test.json
@@ -34,29 +39,29 @@ machine_learning/
 │   ├── checkpoints/           # Trained base model weights (best_model.pt)
 │   └── tokenizer/             # BPE vocabulary & merges
 ├── api/                       # FastAPI backend
-│   ├── main.py                # REST API & React frontend server with multi-domain routes
+│   ├── main.py                # REST + SSE Streaming API & React frontend server
 │   └── routes.py              # API route definitions
 ├── frontend/                  # Multi-Domain React Web Studio
 │   ├── index.html             # HTML5 shell with Google Fonts & Lucide icons
-│   ├── app.jsx                # Interactive React application with Domain Switcher
+│   ├── app.jsx                # Interactive React studio with Auto-Route, SSE & Domain Studio
 │   ├── style.css              # Glassmorphism dark mode design system
 │   └── package.json           # React frontend metadata
-├── tests/                     # Pytest test suite (14 passing tests)
+├── tests/                     # Pytest test suite (20 passing tests)
 │   ├── test_model.py          # Model architecture & generation tests
 │   ├── test_tokenizer.py      # Tokenizer & whitespace preservation tests
-│   └── test_domain_adaptation.py # LoRA injection, domain switching & card synthesis tests
+│   ├── test_domain_adaptation.py # LoRA injection, domain switching & card synthesis tests
+│   └── test_upgrades.py       # GQA, SDPA, DoRA, Blending, Router, RAG & Evaluator tests
+├── upgrade.md                 # Deep research survey & next-generation upgrade roadmap
 └── requirements.txt
 ```
 
 ## Features
 
-- **Custom Transformer Architecture**: RoPE (Rotary Position Embeddings), RMSNorm, SwiGLU activation, and Key-Value (KV) cache with verified Top-p nucleus sampling and repetition penalty.
-- **Universal Domain Adaptability**: Train for **any field in day-to-day life** by adding a `domains/<field>/config.json` manifest.
-- **LoRA (Low-Rank Adaptation)**: Fine-tune only ~0.6% of weights per domain (frozen base weights + trainable low-rank adapters), hot-swapping domains instantaneously without GPU reloading.
-- **Whitespace & Indentation-Preserving Tokenizer**: Retains indentation spaces, tabs, and newlines without collapsing code syntax or document formatting.
-- **Schema-Driven Knowledge Cards**: Dynamically renders domain-specific sections (e.g. Clinical Protocols for Medical, Precedents for Legal, DCF Models for Finance).
-- **Interactive Multi-Domain React Studio**: Dynamic domain switcher dropdown, field-tailored preset topics, live card generation, and diagnostics.
-- **Unified FastAPI Backend**: High-throughput REST API serving multi-domain endpoints, model diagnostics, and static web studio.
+- **Modern Transformer Backbone**: Grouped-Query Attention (GQA), PyTorch SDPA (FlashAttention backend), RoPE, RMSNorm, SwiGLU, KV Cache, and `stream_generate()` token streaming.
+- **LoRA & DoRA + Dynamic Multi-Adapter Blending**: Train either LoRA or Weight-Decomposed LoRA (**DoRA**) adapters (~1% trainable params) and dynamically blend multiple domain adapters for cross-disciplinary queries.
+- **Semantic Auto-Domain Router & Hybrid RAG**: Automatically detects domain weights (e.g., Medical + Legal + Cybersecurity) and grounds answers with verifiable citations from per-domain `knowledge.json` & `train.jsonl` indices.
+- **Domain & Knowledge Studio UI**: Create brand-new vertical domains, ingest custom RAG documents in real time, and stream responses over Server-Sent Events (SSE).
+- **Automated Evaluation Suite**: Tracks Perplexity, Distinct-n lexical diversity, and Tokenizer newline/indentation fidelity.
 
 ## Quickstart
 
@@ -66,14 +71,14 @@ python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
 
-# 2. Run unit test suite (14 tests verifying architecture & domain adaptation)
-pytest tests/
+# 2. Run unit test suite (20 tests verifying GQA, DoRA, RAG, Routing & Architecture)
+pytest tests/ -v
 
-# 3. Generate domain instruction datasets (Medical, Legal, Finance, Cybersecurity, EdTech)
+# 3. Generate domain instruction datasets & RAG knowledge stores
 python data/domain_data_gen.py
 
-# 4. Fine-tune for any domain using LoRA (e.g., Medical)
-python src/train_domain.py --domain medical --epochs 3 --batch_size 4
+# 4. Fine-tune for any domain using DoRA or LoRA (e.g., Medical)
+python src/train_domain.py --domain medical --dora --epochs 3 --batch_size 4
 
 # 5. Start the Web Studio & API Server
 python -m uvicorn main:app --app-dir api --host 127.0.0.1 --port 8000 --reload
@@ -84,14 +89,15 @@ Navigate to **`http://localhost:8000`** to access the OmniDomain AI Studio!
 ## API Endpoints
 
 - `GET /` - OmniDomain Web Studio GUI
-- `GET /domains` - List all registered vertical domains and active status
-- `POST /domains/select` - Hot-swap active domain and LoRA adapter (`{"domain_id": "medical"}`)
-- `POST /generate-card` - Generate a schema-compliant knowledge card for any topic and domain
-- `POST /generate-batch` - Generate multiple cards in batch
-- `POST /generate-text` - Autoregressive neural text generation with KV cache
-- `GET /topics?domain=<id>` - Categorized topics catalog for the selected domain
-- `GET /model-info` - Active model parameters, vocabulary, and compute device metadata
-- `GET /health` - Backend and compute device health check
+- `GET /domains` - List all registered vertical domains and adapter metadata
+- `POST /domains/select` - Hot-swap active domain and LoRA/DoRA adapter (`{"domain_id": "medical"}`)
+- `POST /domains/route` - Classify query across domains and return affinity weights
+- `POST /domains/create` - Dynamically register a new vertical domain manifest
+- `GET /domains/{domain_id}/knowledge` & `POST /domains/{domain_id}/knowledge` - Inspect or ingest domain RAG knowledge
+- `POST /generate-card` - Generate a RAG-grounded knowledge card (supports `domain_id: "auto"`)
+- `POST /generate-text` - Grounded RAG or neural text generation
+- `POST /generate-stream` - Real-time Server-Sent Events (SSE) token streaming
+- `GET /diagnostics/metrics` - Architecture, tokenizer fidelity, and RAG/adapter diagnostics
 
 ## Training for a New Custom Domain
 

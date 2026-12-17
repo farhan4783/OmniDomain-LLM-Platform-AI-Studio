@@ -1,12 +1,13 @@
 """
-Synthetic & Curated Domain Data Generator
-Generates high-quality instruction tuning datasets (SFT format) for any domain:
+Synthetic & Curated Domain Data & Knowledge Generator
+Generates high-quality instruction tuning datasets (train.jsonl) AND
+grounded RAG knowledge repositories (knowledge.json) across all domains:
 Medical, Legal, Finance, Cybersecurity, EdTech, and WebDev.
 """
 
 import json
 from pathlib import Path
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 
 DOMAINS_SEED_DATA: Dict[str, List[Dict[str, str]]] = {
@@ -25,7 +26,17 @@ DOMAINS_SEED_DATA: Dict[str, List[Dict[str, str]]] = {
             "instruction": "Differentiate between tension pneumothorax and simple pneumothorax.",
             "input": "Trauma patient with sudden dyspnea and unilateral absent breath sounds.",
             "output": "Tension pneumothorax involves a one-way valve air leak resulting in progressive intrapleural pressure rise, mediastinal shift to the contralateral side, tracheal deviation, and obstructive shock (hypotension and jugular venous distension). Unlike simple pneumothorax, tension pneumothorax is an immediate life threat requiring emergent needle thoracostomy prior to chest tube placement."
-        }
+        },
+        {
+            "instruction": "Outline the Surviving Sepsis Campaign 1-hour bundle for suspected sepsis.",
+            "input": "Patient with fever, tachycardia, lactate 3.8 mmol/L, and hypotension.",
+            "output": "Within 1 hour of presentation: (1) Measure serum lactate and re-measure if >2 mmol/L; (2) Obtain blood cultures prior to antibiotics; (3) Administer broad-spectrum intravenous antibiotics; (4) Begin rapid administration of 30 mL/kg crystalloid for hypotension or lactate >=4 mmol/L; (5) Apply vasopressors (norepinephrine first-line) if hypotensive during or after fluid resuscitation to keep MAP >= 65 mmHg."
+        },
+        {
+            "instruction": "Summarize asthma acute exacerbation triage and emergency pharmacotherapy.",
+            "input": "Patient with severe wheezing, accessory muscle use, and PEF < 40% predicted.",
+            "output": "Administer high-dose inhaled short-acting beta-2 agonist (Albuterol) combined with Ipratropium bromide via nebulizer or MDI+spacer, supplemental oxygen targeting SpO2 93-95%, and early systemic corticosteroids (Prednisone 40-60 mg PO or Methylprednisolone IV). Consider IV Magnesium Sulfate 2g over 20 minutes for refractory severe exacerbations."
+        },
     ],
     "legal": [
         {
@@ -37,7 +48,17 @@ DOMAINS_SEED_DATA: Dict[str, List[Dict[str, str]]] = {
             "instruction": "Explain the difference between indemnity and defense obligations in commercial contracts.",
             "input": "Contract snippet: 'Contractor shall defend, indemnify, and hold harmless Client...'",
             "output": "The 'Duty to Defend' requires the Contractor to pay legal counsel and defense costs as claims are asserted against the Client, regardless of whether liability is ultimately proven. The 'Duty to Indemnify' is distinct and narrower: it requires reimbursement only when liability or a settlement is adjudicated. Combining both creates an immediate ongoing obligation to provide legal defense."
-        }
+        },
+        {
+            "instruction": "Summarize HIPAA Technical Safeguards and Business Associate Agreement (BAA) requirements for cloud APIs.",
+            "input": "Healthcare SaaS storing Protected Health Information (PHI) in cloud databases.",
+            "output": "Under HIPAA Security Rule (45 CFR § 164.312), systems handling ePHI must implement: (1) Unique user identification and emergency access procedures; (2) Audit controls recording all PHI access; (3) Integrity controls and transmission security (TLS 1.2+ and AES-256 at rest); (4) Executed Business Associate Agreements (BAAs) with all cloud infrastructure and LLM API subprocessors before ingesting PHI."
+        },
+        {
+            "instruction": "Outline key GDPR Data Subject Rights and breach notification timelines.",
+            "input": "EU customer personal data exposed in unauthorized cloud storage access.",
+            "output": "Under GDPR Articles 15-22, data subjects hold rights of access, rectification, erasure ('right to be forgotten'), restriction, portability, and objection. Under Article 33, controllers must notify the supervisory authority within 72 hours of becoming aware of a personal data breach unless unlikely to result in risk to rights and freedoms."
+        },
     ],
     "finance": [
         {
@@ -49,7 +70,17 @@ DOMAINS_SEED_DATA: Dict[str, List[Dict[str, str]]] = {
             "instruction": "What are the core components of the DuPont analysis framework?",
             "input": "Analyzing changes in Return on Equity (ROE) across fiscal quarters.",
             "output": "DuPont 3-Step Framework decomposes ROE into:\n1. Operating Efficiency: Net Profit Margin = Net Income / Revenue\n2. Asset Use Efficiency: Total Asset Turnover = Revenue / Average Total Assets\n3. Financial Leverage: Equity Multiplier = Average Total Assets / Average Shareholder Equity\nFormula: ROE = Net Profit Margin * Asset Turnover * Equity Multiplier. This isolates whether ROE growth is driven by profitability, operational efficiency, or debt leverage."
-        }
+        },
+        {
+            "instruction": "Compare Parametric vs Historical Value at Risk (VaR) and Expected Shortfall (CVaR).",
+            "input": "Risk desk evaluating 99% 1-day portfolio tail risk.",
+            "output": "Parametric VaR assumes normally distributed returns (VaR = mu - z * sigma), making it fast but blind to fat tails. Historical Simulation VaR uses empirical return quantiles without normality assumptions. Expected Shortfall (CVaR) averages all losses exceeding the VaR threshold, providing a coherent risk measure that captures tail severity during market crashes."
+        },
+        {
+            "instruction": "Explain Discounted Cash Flow (DCF) Enterprise Value to Equity Value bridge.",
+            "input": "Converting DCF Enterprise Value into implied share price.",
+            "output": "Enterprise Value (EV) equals Present Value of 5-10 year Unlevered Free Cash Flows plus Present Value of Terminal Value discounted at WACC. To bridge to Equity Value: Equity Value = Enterprise Value - Total Debt - Preferred Stock - Minority Interest + Cash & Cash Equivalents. Divide Equity Value by Diluted Shares Outstanding to obtain intrinsic price per share."
+        },
     ],
     "cybersecurity": [
         {
@@ -61,34 +92,137 @@ DOMAINS_SEED_DATA: Dict[str, List[Dict[str, str]]] = {
             "instruction": "Write a Sigma detection rule for suspicious PowerShell encoded command execution.",
             "input": "Detect adversarial obfuscated command line executions.",
             "output": "title: Suspicious Encoded PowerShell Execution\nid: 7a82b9a1-55c3-4d89-9a2e-power-encoded\nstatus: production\ndescription: Detects execution of PowerShell with Base64 encoded payload flags\nlogsource:\n  category: process_creation\n  product: windows\ndetection:\n  selection:\n    Image|endswith: '\\powershell.exe'\n    CommandLine|contains:\n      - ' -e '\n      - ' -enc '\n      - ' -EncodedCommand '\n  condition: selection\nlevel: high\ntags:\n  - attack.execution\n  - attack.t1059.001"
-        }
+        },
+        {
+            "instruction": "How do you harden a FastAPI or REST API against SSRF, BOLA/IDOR, and JWT vulnerabilities?",
+            "input": "Production microservice handling healthcare or financial user records.",
+            "output": "1. Mitigate BOLA/IDOR: Enforce object-level authorization checks verifying `resource.owner_id == current_user.id` on every endpoint.\n2. Prevent SSRF: Validate outbound URLs against strict domain allowlists, resolve DNS first, and block private RFC1918/link-local/metadata IPs (169.254.169.254).\n3. Harden JWTs: Explicitly restrict accepted algorithms (`algorithms=['RS256']`), reject `alg=none`, validate `exp`, `iss`, `aud`, and rotate signing keys."
+        },
     ],
     "edtech": [
         {
             "instruction": "Explain the concept of mathematical limits using an intuitive analogy.",
             "input": "High school calculus student struggling with limit as x approaches c.",
             "output": "Analogy: Imagine walking toward a street lamp in the fog. Even if the lamp itself is burned out or there is a hole in the ground exactly where the lamp stands, as you walk closer and closer from both the left side and the right side, the ground height you are approaching is the 'limit'. A limit asks: 'Where are the values heading as you get infinitely close?', not 'What happens at that exact point?'"
-        }
-    ]
+        },
+        {
+            "instruction": "Explain Eigenvalues and Eigenvectors geometrically and intuitively.",
+            "input": "Undergraduate linear algebra student studying matrix transformations.",
+            "output": "When a matrix A transforms space (stretching, rotating, shearing vectors), almost every vector gets knocked off its original span line. Eigenvectors are the special directions that remain on the exact same line after transformation—they only get stretched or flipped. The Eigenvalue (lambda) is simply the scaling factor by which that eigenvector was stretched: A * v = lambda * v."
+        },
+        {
+            "instruction": "Break down Big-O asymptotic time complexity with practical examples.",
+            "input": "Comparing O(1), O(log n), O(n), O(n log n), and O(n^2).",
+            "output": "Big-O describes how runtime scales as input size n grows large: O(1) hash map lookup stays constant; O(log n) binary search cuts the search space in half each step (1M items in ~20 steps); O(n) single array scan grows linearly; O(n log n) merge/quicksort is optimal for comparison sorting; O(n^2) nested loops over all pairs rapidly degrades on large inputs."
+        },
+    ],
+    "webdev": [
+        {
+            "instruction": "Explain React Hooks rules and how to avoid stale closures in useEffect.",
+            "input": "Counter interval inside useEffect keeps reading initial state 0.",
+            "output": "Always call Hooks at the top level of components, never inside conditions or loops. To avoid stale closures inside `useEffect` intervals or async callbacks, pass functional state updates (`setCount(prev => prev + 1)`) or include referenced state values in the dependency array and return a cleanup function (`return () => clearInterval(id)`)."
+        },
+        {
+            "instruction": "Design a production FastAPI endpoint with Pydantic validation, async DB session, and SSE streaming.",
+            "input": "Building scalable Python REST & streaming AI APIs.",
+            "output": "Use `pydantic.BaseModel` with `Field` constraints for strict input validation, dependency injection via `Depends()` for database sessions and auth, and `fastapi.responses.StreamingResponse(..., media_type='text/event-stream')` with an async generator for low-latency token streaming."
+        },
+    ],
+}
+
+
+DOMAINS_KNOWLEDGE_DOCS: Dict[str, List[Dict[str, Any]]] = {
+    "medical": [
+        {
+            "title": "Diabetic Ketoacidosis (DKA) Protocol",
+            "tags": ["diabetes", "dka", "insulin", "potassium", "endocrine"],
+            "content": "DKA diagnostic triad: hyperglycemia (>250 mg/dL), metabolic acidosis (pH < 7.3, HCO3 < 18), and ketonemia/ketonuria. Management priority: (1) IV 0.9% NaCl resuscitation, (2) Check serum K+ before insulin; hold insulin and replete K+ if <3.3 mEq/L, (3) IV regular insulin 0.1 U/kg/hr, (4) Add D5 0.45% NaCl when glucose <= 200 mg/dL until anion gap closes."
+        },
+        {
+            "title": "Sepsis & Septic Shock 1-Hour Bundle",
+            "tags": ["sepsis", "shock", "lactate", "antibiotics", "vasopressors"],
+            "content": "Surviving Sepsis 1-Hour Bundle: Measure lactate, obtain blood cultures before antibiotics, administer broad-spectrum IV antibiotics, infuse 30 mL/kg crystalloid for hypotension or lactate >=4 mmol/L, and initiate norepinephrine if MAP < 65 mmHg."
+        },
+        {
+            "title": "Hypertensive Emergency Pharmacology",
+            "tags": ["hypertension", "nicardipine", "labetalol", "icu", "bp"],
+            "content": "Hypertensive emergency (>180/120 mmHg with acute end-organ damage) requires ICU admission and titratable IV agents (Nicardipine, Clevidipine, Labetalol). Lower MAP by max 20-25% in hour 1 (except aortic dissection which requires rapid SBP < 120 mmHg and HR < 60 bpm)."
+        },
+    ],
+    "legal": [
+        {
+            "title": "HIPAA Security Rule & Cloud Compliance",
+            "tags": ["hipaa", "phi", "ephi", "baa", "privacy", "healthcare"],
+            "content": "HIPAA Technical Safeguards (45 CFR 164.312) mandate access control (unique IDs, automatic logoff), audit controls (immutable access logs), integrity verification, person/entity authentication, and transmission security (TLS 1.2+ / AES-256). Any third-party cloud or AI vendor processing PHI requires a signed Business Associate Agreement (BAA)."
+        },
+        {
+            "title": "Indemnification & Liability Caps",
+            "tags": ["indemnity", "liability", "contract", "ucc", "ip"],
+            "content": "Standard commercial contracts separate direct damages caps (e.g., 12 months of fees) from super-caps (2x-5x fees) for IP indemnification and data breaches. Consequential damages waivers should explicitly carve out breaches of confidentiality and third-party indemnity obligations."
+        },
+    ],
+    "finance": [
+        {
+            "title": "Value at Risk (VaR) & Expected Shortfall (CVaR)",
+            "tags": ["var", "cvar", "risk", "portfolio", "quant"],
+            "content": "VaR estimates the maximum expected loss over a target horizon at a given confidence level (e.g., 99% 1-day VaR). Expected Shortfall (CVaR) improves on VaR under Basel III FRTB by averaging tail losses beyond the VaR cutoff, ensuring subadditivity."
+        },
+        {
+            "title": "Discounted Cash Flow (DCF) & WACC Modeling",
+            "tags": ["dcf", "wacc", "valuation", "ufcf", "terminal value"],
+            "content": "Unlevered Free Cash Flow = EBIT*(1-t) + D&A - Capex - Change in NWC. Discount projected UFCF and Terminal Value (Gordon Growth or Exit Multiple) by WACC = (E/V)*Re + (D/V)*Rd*(1-t). Always run sensitivity tables across WACC and terminal growth."
+        },
+    ],
+    "cybersecurity": [
+        {
+            "title": "API Security: BOLA, SSRF, SQLi & JWT Hardening",
+            "tags": ["api", "jwt", "ssrf", "sqli", "owasp", "oauth"],
+            "content": "OWASP API Top 10 defenses: (1) Enforce object-level authorization on every record access (prevent BOLA/IDOR); (2) Use parameterized SQL queries exclusively; (3) Restrict JWT algorithms explicitly and validate exp/iss/aud; (4) Block internal RFC1918 and cloud metadata IPs (169.254.169.254) for outbound webhooks to prevent SSRF."
+        },
+        {
+            "title": "Zero-Trust Network Architecture",
+            "tags": ["zero-trust", "iam", "mfa", "mtls", "segmentation"],
+            "content": "NIST SP 800-207 Zero-Trust principles: Never trust implicitly based on network location; verify every request using mTLS, short-lived identity tokens, device posture checks, and micro-segmented least-privilege policies."
+        },
+    ],
+    "edtech": [
+        {
+            "title": "Linear Algebra: Eigenvalues & PCA Intuition",
+            "tags": ["eigenvalue", "eigenvector", "linear algebra", "pca"],
+            "content": "An eigenvector v of matrix A satisfies A*v = lambda*v: transformation A only scales v without changing its direction. In Principal Component Analysis (PCA), eigenvectors of the covariance matrix identify orthogonal axes of maximum data variance."
+        },
+    ],
+    "webdev": [
+        {
+            "title": "FastAPI & React Streaming Architecture",
+            "tags": ["fastapi", "react", "sse", "streaming", "api", "rest"],
+            "content": "FastAPI serves real-time LLM token streams via `StreamingResponse(generator(), media_type='text/event-stream')`. On the React frontend, consume streams incrementally using `fetch()` with `response.body.getReader()` and `TextDecoder` instead of EventSource when sending POST JSON payloads."
+        },
+    ],
 }
 
 
 def generate_domain_datasets(output_base_dir: Optional[Path] = None):
-    """Generate sample train.jsonl files for each domain"""
+    """Generate train.jsonl and knowledge.json files for all seed domains."""
     base_dir = output_base_dir or (Path(__file__).parent.parent / "domains")
-    
+
     for domain_id, samples in DOMAINS_SEED_DATA.items():
         domain_dir = base_dir / domain_id
         domain_dir.mkdir(parents=True, exist_ok=True)
         out_file = domain_dir / "train.jsonl"
-        
-        with open(out_file, 'w', encoding='utf-8') as f:
+
+        with open(out_file, "w", encoding="utf-8") as f:
             for s in samples:
                 f.write(json.dumps(s, ensure_ascii=False) + "\n")
-                
-        print(f"Generated {len(samples)} instruction samples for [{domain_id}] -> {out_file}")
+
+        kb_docs = DOMAINS_KNOWLEDGE_DOCS.get(domain_id, [])
+        if kb_docs:
+            kb_file = domain_dir / "knowledge.json"
+            with open(kb_file, "w", encoding="utf-8") as f:
+                json.dump(kb_docs, f, indent=2, ensure_ascii=False)
+
+        print(f"Generated {len(samples)} SFT samples & {len(kb_docs)} RAG docs for [{domain_id}]")
 
 
 if __name__ == "__main__":
     generate_domain_datasets()
-

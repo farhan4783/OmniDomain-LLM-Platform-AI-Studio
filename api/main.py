@@ -5,9 +5,12 @@ Provides REST API for model inference and card generation
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from pathlib import Path
+import json
 import torch
 
 import sys
@@ -16,6 +19,8 @@ sys.path.append(str(Path(__file__).parent.parent / "src"))
 from card_generator import CardGenerator
 from universal_card_generator import UniversalCardGenerator
 from domain_manager import get_domain_manager
+from rag_engine import get_rag_engine
+from evaluator import evaluate_tokenizer_fidelity
 from inference import InferenceEngine
 from config import DataConfig, InferenceConfig, ModelConfig
 
@@ -23,7 +28,7 @@ from config import DataConfig, InferenceConfig, ModelConfig
 # Pydantic models for request/response
 class GenerateCardRequest(BaseModel):
     topic: str = Field(..., description="Topic name")
-    domain_id: Optional[str] = Field(None, description="Domain identifier (e.g. medical, legal, finance, webdev)")
+    domain_id: Optional[str] = Field(None, description="Domain identifier or 'auto'")
     card_type: Optional[str] = Field("concept", description="Type of card to generate")
     max_length: int = Field(512, description="Maximum generation length")
     temperature: float = Field(0.8, description="Sampling temperature")
@@ -38,19 +43,43 @@ class GenerateCardResponse(BaseModel):
     domain_name: Optional[str] = None
     category: Optional[str] = None
     code_examples: Optional[List[str]] = None
+    detected_domains: Optional[Dict[str, float]] = None
+    sources: Optional[List[Dict[str, Any]]] = None
 
 
 class SelectDomainRequest(BaseModel):
     domain_id: str = Field(..., description="Target domain identifier (e.g. medical, legal, finance)")
 
 
+class RouteQueryRequest(BaseModel):
+    query: str = Field(..., description="Query to classify across domains")
+    apply_blend: bool = Field(False, description="Whether to blend adapters immediately")
+
+
+class CreateDomainRequest(BaseModel):
+    domain_id: str = Field(..., description="Lowercase identifier (e.g. agriculture, biotech)")
+    display_name: str = Field(..., description="Human-readable name")
+    description: str = Field("", description="Short domain description")
+    icon: str = Field("✨", description="Emoji icon")
+    default_topics: Optional[List[str]] = Field(None, description="Starter topics")
+
+
+class AddKnowledgeRequest(BaseModel):
+    title: str = Field(..., description="Document or fact title")
+    content: str = Field(..., description="Knowledge content for RAG grounding")
+    tags: Optional[List[str]] = Field(None, description="Search tags")
+
+
 class GenerateBatchRequest(BaseModel):
     topics: List[str] = Field(..., description="List of topics")
+    domain_id: Optional[str] = Field(None, description="Domain identifier")
     card_type: str = Field("concept", description="Type of cards to generate")
 
 
 class GenerateTextRequest(BaseModel):
     prompt: str = Field(..., description="Text prompt")
+    domain_id: Optional[str] = Field("auto", description="Domain identifier or 'auto'")
+    mode: str = Field("hybrid", description="'hybrid' (RAG+routing) or 'neural' (raw transformer)")
     max_length: int = Field(512, description="Maximum generation length")
     temperature: float = Field(0.8, description="Sampling temperature")
     top_k: int = Field(50, description="Top-k sampling")
@@ -60,6 +89,10 @@ class GenerateTextRequest(BaseModel):
 class GenerateTextResponse(BaseModel):
     prompt: str
     generated_text: str
+    domain_id: Optional[str] = None
+    detected_domains: Optional[Dict[str, float]] = None
+    sources: Optional[List[Dict[str, Any]]] = None
+    mode: Optional[str] = None
 
 
 class TopicInfo(BaseModel):
@@ -120,14 +153,18 @@ async def startup_event():
     if inference_engine is None:
         inference_engine = InferenceEngine(device=device)
 
-    # Initialize Universal Multi-Domain Card Generator
+    # Initialize Universal Multi-Domain Card Generator & Hybrid RAG Engine
     dm = get_domain_manager(model=neural_model, device=device)
-    card_generator = UniversalCardGenerator(model=neural_model, tokenizer=tokenizer, device=device, domain_manager=dm)
-    print(f"OmniDomain Platform active on {device} with {len(dm.domains)} vertical domains")
+    rag = get_rag_engine()
+    card_generator = UniversalCardGenerator(
+        model=neural_model,
+        tokenizer=tokenizer,
+        device=device,
+        domain_manager=dm,
+        rag_engine=rag,
+    )
+    print(f"OmniDomain Platform active on {device} with {len(dm.domains)} domains & {len(rag.indices)} RAG indices")
 
-
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
 
 # Static Frontend mounting
 frontend_dir = Path(__file__).parent.parent / "frontend"
@@ -192,17 +229,70 @@ async def api_info():
 async def get_domains():
     """List all available domains in the OmniDomain platform"""
     dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
-    return {"domains": dm.list_domains(), "active_domain": dm.active_domain_id}
+    return {
+        "domains": dm.list_domains(),
+        "active_domain": dm.active_domain_id,
+        "active_blend": dm.active_blend_weights,
+    }
 
 
 @app.post("/domains/select")
 async def select_domain(request: SelectDomainRequest):
-    """Switch active domain and hot-swap LoRA adapters"""
+    """Switch active domain and hot-swap LoRA/DoRA adapters"""
     dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
+    if request.domain_id == "auto":
+        return {"status": "success", "active_domain": "auto"}
     success = dm.set_active_domain(request.domain_id)
     if not success:
         raise HTTPException(status_code=404, detail=f"Domain '{request.domain_id}' not found")
     return {"status": "success", "active_domain": dm.active_domain_id}
+
+
+@app.post("/domains/route")
+async def route_domain_query(request: RouteQueryRequest):
+    """Classify a query across domains and optionally blend adapters."""
+    dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
+    primary, weights = dm.route_query(request.query, apply_blend=request.apply_blend)
+    return {"primary_domain": primary, "domain_weights": weights}
+
+
+@app.post("/domains/create")
+async def create_domain(request: CreateDomainRequest):
+    """Dynamically create and register a new vertical domain."""
+    dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
+    try:
+        cfg = dm.create_domain(
+            domain_id=request.domain_id,
+            display_name=request.display_name,
+            description=request.description,
+            icon=request.icon,
+            default_topics=request.default_topics,
+        )
+        get_rag_engine().rebuild_domain(cfg["domain_id"])
+        return {"status": "created", "domain": cfg}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/domains/{domain_id}/knowledge")
+async def get_domain_knowledge(domain_id: str):
+    """List indexed RAG documents for a domain."""
+    rag = get_rag_engine()
+    docs = rag.get_domain_knowledge(domain_id)
+    return {"domain_id": domain_id, "count": len(docs), "documents": docs}
+
+
+@app.post("/domains/{domain_id}/knowledge")
+async def add_domain_knowledge(domain_id: str, request: AddKnowledgeRequest):
+    """Add a new knowledge document to a domain and rebuild its RAG index."""
+    rag = get_rag_engine()
+    entry = rag.add_knowledge(
+        domain_id=domain_id,
+        title=request.title,
+        content=request.content,
+        tags=request.tags,
+    )
+    return {"status": "indexed", "domain_id": domain_id, "entry": entry}
 
 
 @app.post("/generate-card", response_model=GenerateCardResponse)
@@ -246,26 +336,51 @@ async def generate_batch(request: GenerateBatchRequest):
 
 @app.post("/generate-text", response_model=GenerateTextResponse)
 async def generate_text(request: GenerateTextRequest):
-    """Generate text from a prompt"""
+    """Generate domain-routed, RAG-grounded or neural text from a prompt"""
     if inference_engine is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
     
     try:
-        generated_texts = inference_engine.generate(
+        result = inference_engine.generate_grounded(
             prompt=request.prompt,
+            domain_id=request.domain_id,
             max_length=request.max_length,
             temperature=request.temperature,
             top_k=request.top_k,
             top_p=request.top_p,
+            mode=request.mode,
         )
-        
         return GenerateTextResponse(
             prompt=request.prompt,
-            generated_text=generated_texts[0]
+            generated_text=result["generated_text"],
+            domain_id=result.get("domain_id"),
+            detected_domains=result.get("detected_domains"),
+            sources=result.get("sources"),
+            mode=result.get("mode"),
         )
-    
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/generate-stream")
+async def generate_stream(request: GenerateTextRequest):
+    """Stream generated tokens in real time using Server-Sent Events (SSE)."""
+    if inference_engine is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+
+    def event_stream():
+        for chunk in inference_engine.stream_generate(
+            prompt=request.prompt,
+            domain_id=request.domain_id,
+            max_length=request.max_length,
+            temperature=request.temperature,
+            top_k=request.top_k,
+            top_p=request.top_p,
+            mode=request.mode,
+        ):
+            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 @app.get("/topics")
@@ -338,12 +453,40 @@ async def get_model_info():
         vocab_size = len(card_generator.tokenizer)
 
     return ModelInfo(
-        model_name="WebDevLLM (Transformer + RoPE)",
+        model_name="OmniDomain LLM (GQA + RoPE + SwiGLU + LoRA/DoRA)",
         parameters=num_params,
         vocab_size=vocab_size,
         max_sequence_length=max_seq_len,
         device=device
     )
+
+
+@app.get("/diagnostics/metrics")
+async def get_diagnostics_metrics():
+    """Return architecture capabilities, tokenizer fidelity, and domain adapter stats."""
+    dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
+    rag = get_rag_engine()
+    tok_metrics = (
+        evaluate_tokenizer_fidelity(card_generator.tokenizer)
+        if card_generator and card_generator.tokenizer is not None
+        else {"samples_tested": 0, "newline_preservation_rate": 1.0, "indent_preservation_rate": 1.0}
+    )
+    model_arch = {}
+    if card_generator and card_generator.model is not None:
+        m = card_generator.model
+        model_arch = {
+            "n_heads": getattr(m, "n_heads", None),
+            "n_kv_heads": getattr(m, "n_kv_heads", None),
+            "use_sdpa": getattr(m, "use_sdpa", False),
+            "d_model": getattr(m, "d_model", None),
+        }
+    return {
+        "architecture": model_arch,
+        "tokenizer_fidelity": tok_metrics,
+        "domains_count": len(dm.domains),
+        "rag_indexed_docs": {k: len(idx.docs) for k, idx in rag.indices.items()},
+        "domains": dm.list_domains(),
+    }
 
 
 @app.get("/health")

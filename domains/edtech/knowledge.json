@@ -1,0 +1,12 @@
+[
+  {
+    "title": "Linear Algebra: Eigenvalues & PCA Intuition",
+    "tags": [
+      "eigenvalue",
+      "eigenvector",
+      "linear algebra",
+      "pca"
+    ],
+    "content": "An eigenvector v of matrix A satisfies A*v = lambda*v: transformation A only scales v without changing its direction. In Principal Component Analysis (PCA), eigenvectors of the covariance matrix identify orthogonal axes of maximum data variance."
+  }
+]

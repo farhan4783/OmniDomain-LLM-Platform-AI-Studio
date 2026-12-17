@@ -1,0 +1,25 @@
+[
+  {
+    "title": "HIPAA Security Rule & Cloud Compliance",
+    "tags": [
+      "hipaa",
+      "phi",
+      "ephi",
+      "baa",
+      "privacy",
+      "healthcare"
+    ],
+    "content": "HIPAA Technical Safeguards (45 CFR 164.312) mandate access control (unique IDs, automatic logoff), audit controls (immutable access logs), integrity verification, person/entity authentication, and transmission security (TLS 1.2+ / AES-256). Any third-party cloud or AI vendor processing PHI requires a signed Business Associate Agreement (BAA)."
+  },
+  {
+    "title": "Indemnification & Liability Caps",
+    "tags": [
+      "indemnity",
+      "liability",
+      "contract",
+      "ucc",
+      "ip"
+    ],
+    "content": "Standard commercial contracts separate direct damages caps (e.g., 12 months of fees) from super-caps (2x-5x fees) for IP indemnification and data breaches. Consequential damages waivers should explicitly carve out breaches of confidentiality and third-party indemnity obligations."
+  }
+]
