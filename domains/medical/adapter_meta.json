@@ -11,5 +11,9 @@
   "final_train_loss": 8.1519,
   "final_val_loss": 8.1421,
   "val_perplexity": 3436.18,
-  "updated_at": "2026-12-17T11:05:54Z"
+  "updated_at": "2026-12-17T11:05:54Z",
+  "alignment_method": "dpo",
+  "dpo_loss": 0.6931,
+  "reward_margin": 0.0,
+  "aligned_at": "2026-12-24T17:37:44Z"
 }

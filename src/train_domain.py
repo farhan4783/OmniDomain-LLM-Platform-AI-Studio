@@ -28,6 +28,7 @@ from model import WebDevLLM
 from tokenizer import WebDevTokenizer
 from config import ModelConfig, DataConfig
 from lora import apply_lora_to_model, get_lora_state_dict, print_trainable_parameters
+from moe_lora import apply_moe_lora_to_model, collect_moe_aux_loss, get_moe_state_dict
 
 
 class DomainSFTDataset(Dataset):
@@ -140,14 +141,22 @@ def train_domain(
     learning_rate: float = 3e-4,
     use_lora: bool = True,
     use_dora: bool = False,
+    use_moe: bool = False,
+    num_experts: int = 4,
+    top_k: int = 2,
     lora_rank: int = 16,
     lora_alpha: float = 32.0,
     grad_accum: int = 1,
     target_modules: Optional[list] = None,
     device: str = "cpu",
+    progress_callback=None,
 ):
-    """Fine-tune the model for a designated domain using LoRA or DoRA."""
-    mode_label = "DoRA" if (use_lora and use_dora) else ("LoRA" if use_lora else "Full-SFT")
+    """Fine-tune the model for a designated domain using LoRA, DoRA, or Token-Level MoE-LoRA."""
+    mode_label = (
+        "MoE-LoRA"
+        if use_moe
+        else ("DoRA" if (use_lora and use_dora) else ("LoRA" if use_lora else "Full-SFT"))
+    )
     print(f"\n{'='*60}")
     print(f"🚀 Domain Fine-Tuning: [{domain.upper()}] | Mode: {mode_label}")
     print(f"Device: {device} | Rank={lora_rank} | Alpha={lora_alpha} | Epochs={epochs}")
@@ -215,8 +224,21 @@ def train_domain(
 
     model.to(device)
 
-    # 3. Apply LoRA / DoRA
-    if use_lora:
+    # 3. Apply MoE-LoRA / DoRA / LoRA
+    if use_moe:
+        targets = target_modules or ["W_q", "W_v"]
+        apply_moe_lora_to_model(
+            model,
+            target_modules=targets,
+            num_experts=num_experts,
+            top_k=top_k,
+            rank=lora_rank,
+            alpha=lora_alpha,
+        )
+        print_trainable_parameters(model)
+        trainable_params = [p for p in model.parameters() if p.requires_grad]
+        optimizer = torch.optim.AdamW(trainable_params, lr=learning_rate, weight_decay=0.01)
+    elif use_lora:
         targets = target_modules or ["W_q", "W_v"]
         apply_lora_to_model(
             model,
@@ -282,6 +304,8 @@ def train_domain(
                 shift_logits.view(-1, shift_logits.size(-1)),
                 shift_labels.view(-1),
             )
+            if use_moe:
+                loss = loss + collect_moe_aux_loss(model)
             scaled_loss = loss / max(1, grad_accum)
             scaled_loss.backward()
 
@@ -320,13 +344,23 @@ def train_domain(
             msg += f" | Val Loss: {final_val_loss:.4f} | Val PPL: {val_ppl:.2f}"
 
         print(msg)
+        if progress_callback is not None:
+            progress_callback({
+                "epoch": epoch + 1,
+                "epochs": epochs,
+                "train_loss": round(final_train_loss, 4),
+                "val_loss": round(final_val_loss, 4) if final_val_loss is not None else None,
+                "val_perplexity": round(math.exp(min(final_val_loss, 20.0)), 2) if final_val_loss is not None else None,
+            })
 
     # 6. Save Domain Artifacts & Metadata
     meta = {
         "domain": domain,
-        "mode": "dora" if (use_lora and use_dora) else ("lora" if use_lora else "full"),
-        "rank": lora_rank if use_lora else None,
-        "alpha": lora_alpha if use_lora else None,
+        "mode": "moe_lora" if use_moe else ("dora" if (use_lora and use_dora) else ("lora" if use_lora else "full")),
+        "rank": lora_rank if (use_lora or use_moe) else None,
+        "alpha": lora_alpha if (use_lora or use_moe) else None,
+        "num_experts": num_experts if use_moe else None,
+        "top_k": top_k if use_moe else None,
         "epochs": epochs,
         "samples": len(full_dataset),
         "trainable_params": trainable_count,
@@ -341,7 +375,11 @@ def train_domain(
     with open(domains_dir / "adapter_meta.json", "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
 
-    if use_lora:
+    if use_moe:
+        adapter_path = domains_dir / "adapter.pt"
+        torch.save(get_moe_state_dict(model), adapter_path)
+        print(f"\n✅ MoE-LoRA Domain Adapter saved to: {adapter_path}")
+    elif use_lora:
         adapter_path = domains_dir / "adapter.pt"
         lora_weights = get_lora_state_dict(model)
         torch.save(lora_weights, adapter_path)
@@ -355,7 +393,7 @@ def train_domain(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Universal Domain Fine-Tuning (LoRA / DoRA)")
+    parser = argparse.ArgumentParser(description="Universal Domain Fine-Tuning (LoRA / DoRA / MoE-LoRA)")
     parser.add_argument("--domain", type=str, default="medical", help="Domain identifier")
     parser.add_argument("--data", type=str, default=None, help="Path to JSON/JSONL dataset")
     parser.add_argument("--epochs", type=int, default=3, help="Number of training epochs")
@@ -363,8 +401,11 @@ def main():
     parser.add_argument("--lr", type=float, default=3e-4, help="Peak learning rate")
     parser.add_argument("--no_lora", action="store_true", help="Disable LoRA and train full model")
     parser.add_argument("--dora", action="store_true", help="Use DoRA (Weight-Decomposed LoRA)")
-    parser.add_argument("--rank", type=int, default=16, help="LoRA/DoRA rank")
-    parser.add_argument("--alpha", type=float, default=32.0, help="LoRA/DoRA alpha scaling")
+    parser.add_argument("--moe", action="store_true", help="Use Token-Level MoE-LoRA")
+    parser.add_argument("--num_experts", type=int, default=4, help="Number of MoE experts")
+    parser.add_argument("--top_k", type=int, default=2, help="Top-K experts activated per token")
+    parser.add_argument("--rank", type=int, default=16, help="LoRA/DoRA/MoE rank")
+    parser.add_argument("--alpha", type=float, default=32.0, help="Scaling alpha")
     parser.add_argument("--grad_accum", type=int, default=1, help="Gradient accumulation steps")
 
     args = parser.parse_args()
@@ -378,6 +419,9 @@ def main():
         learning_rate=args.lr,
         use_lora=not args.no_lora,
         use_dora=args.dora,
+        use_moe=args.moe,
+        num_experts=args.num_experts,
+        top_k=args.top_k,
         lora_rank=args.rank,
         lora_alpha=args.alpha,
         grad_accum=args.grad_accum,

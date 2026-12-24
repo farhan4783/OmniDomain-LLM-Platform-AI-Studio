@@ -11,18 +11,45 @@ from collections import Counter, defaultdict
 import pickle
 
 
+def bytes_to_unicode() -> Dict[int, str]:
+    """
+    Reversible GPT-2 style mapping from UTF-8 bytes (0..255) to printable unicode chars.
+    Guarantees zero <UNK> tokens for arbitrary text, math symbols, code, and emojis.
+    """
+    bs = (
+        list(range(ord("!"), ord("~") + 1))
+        + list(range(ord("¡"), ord("¬") + 1))
+        + list(range(ord("®"), ord("ÿ") + 1))
+    )
+    cs = bs[:]
+    n = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    return {b: chr(c) for b, c in zip(bs, cs)}
+
+
 class WebDevTokenizer:
     """
-    Custom tokenizer optimized for web development content
-    Implements Byte Pair Encoding (BPE) algorithm
+    Universal tokenizer optimized for code and multi-domain text.
+    Supports lossless Byte-Level BPE (default) as well as legacy word-level BPE.
     """
     
     def __init__(
         self,
         vocab_size: int = 50000,
-        special_tokens: Optional[Dict[str, str]] = None
+        special_tokens: Optional[Dict[str, str]] = None,
+        byte_level: bool = True,
     ):
         self.vocab_size = vocab_size
+        self.byte_level = byte_level
+        self.byte_encoder = bytes_to_unicode()
+        self.byte_decoder = {v: k for k, v in self.byte_encoder.items()}
+        self._pretoken_pattern = re.compile(
+            r"""'s|'t|'re|'ve|'m|'ll|'d| ?[A-Za-z]+| ?[0-9]+| ?[^\sA-Za-z0-9]+|\s+(?!\S)|\s+"""
+        )
         
         # Special tokens
         self.special_tokens = special_tokens or {
@@ -123,30 +150,41 @@ class WebDevTokenizer:
             self.vocab[token] = current_vocab_size
             self.special_token_ids[token_name] = current_vocab_size
             current_vocab_size += 1
-        
-        # Preprocess and split texts into words
-        word_freqs = Counter()
-        for text in texts:
-            text = self._preprocess_text(text)
-            words = text.split()
-            word_freqs.update(words)
-        
-        # Convert words to character sequences
-        word_freqs = {
-            tuple(word) + ('</w>',): freq
-            for word, freq in word_freqs.items()
-        }
-        
-        # Get all unique characters (always include newline/tab/indent markers)
-        chars = {'Ċ', 'Ĉ', 'Ġ', '</w>'}
-        for word in word_freqs.keys():
-            chars.update(word)
-        
-        # Add characters to vocabulary
-        for char in sorted(chars):
-            if char not in self.vocab:
-                self.vocab[char] = current_vocab_size
-                current_vocab_size += 1
+
+        if self.byte_level:
+            # Byte-Level BPE: pre-tokenize into chunks and map UTF-8 bytes
+            word_freqs = Counter()
+            for text in texts:
+                for chunk in self._pretoken_pattern.findall(text):
+                    encoded_chunk = "".join(self.byte_encoder[b] for b in chunk.encode("utf-8"))
+                    word_freqs[tuple(encoded_chunk)] += 1
+
+            # Register all 256 byte symbols upfront so zero <UNK> tokens occur
+            for ch in self.byte_encoder.values():
+                if ch not in self.vocab:
+                    self.vocab[ch] = current_vocab_size
+                    current_vocab_size += 1
+        else:
+            # Legacy word-level BPE
+            word_freqs = Counter()
+            for text in texts:
+                text = self._preprocess_text(text)
+                words = text.split()
+                word_freqs.update(words)
+
+            word_freqs = {
+                tuple(word) + ('</w>',): freq
+                for word, freq in word_freqs.items()
+            }
+
+            chars = {'Ċ', 'Ĉ', 'Ġ', '</w>'}
+            for word in word_freqs.keys():
+                chars.update(word)
+
+            for char in sorted(chars):
+                if char not in self.vocab:
+                    self.vocab[char] = current_vocab_size
+                    current_vocab_size += 1
         
         # Perform BPE merges
         merge_count = 0
@@ -182,18 +220,14 @@ class WebDevTokenizer:
             print(f"Number of merges: {len(self.merges)}")
     
     def _tokenize_word(self, word: str) -> List[str]:
-        """Tokenize a single word using BPE"""
+        """Tokenize a single word or byte-chunk using BPE merges."""
         if not word:
             return []
         
-        # Start with characters
-        word = tuple(word) + ('</w>',)
+        word_tuple = tuple(word) if self.byte_level else (tuple(word) + ('</w>',))
         
-        # Apply merges
-        while len(word) > 1:
-            pairs = [(word[i], word[i + 1]) for i in range(len(word) - 1)]
-            
-            # Find the pair with the lowest merge index
+        while len(word_tuple) > 1:
+            pairs = [(word_tuple[i], word_tuple[i + 1]) for i in range(len(word_tuple) - 1)]
             valid_pairs = [(pair, self.merges.get(pair, float('inf'))) for pair in pairs]
             if not any(idx != float('inf') for _, idx in valid_pairs):
                 break
@@ -202,45 +236,36 @@ class WebDevTokenizer:
             if best_pair not in self.merges:
                 break
             
-            # Merge the pair
             new_word = []
             i = 0
-            while i < len(word):
-                if i < len(word) - 1 and (word[i], word[i + 1]) == best_pair:
+            while i < len(word_tuple):
+                if i < len(word_tuple) - 1 and (word_tuple[i], word_tuple[i + 1]) == best_pair:
                     new_word.append(''.join(best_pair))
                     i += 2
                 else:
-                    new_word.append(word[i])
+                    new_word.append(word_tuple[i])
                     i += 1
-            word = tuple(new_word)
+            word_tuple = tuple(new_word)
         
-        return list(word)
+        return list(word_tuple)
     
     def encode(self, text: str, add_special_tokens: bool = True) -> List[int]:
-        """
-        Encode text to token IDs
-        
-        Args:
-            text: Input text
-            add_special_tokens: Add BOS and EOS tokens
-        Returns:
-            List of token IDs
-        """
-        text = self._preprocess_text(text)
-        words = text.split()
-        
+        """Encode text to token IDs."""
         tokens = []
-        for word in words:
-            word_tokens = self._tokenize_word(word)
-            tokens.extend(word_tokens)
+        if self.byte_level:
+            for chunk in self._pretoken_pattern.findall(text):
+                byte_str = "".join(self.byte_encoder[b] for b in chunk.encode("utf-8"))
+                tokens.extend(self._tokenize_word(byte_str))
+        else:
+            text = self._preprocess_text(text)
+            for word in text.split():
+                tokens.extend(self._tokenize_word(word))
         
-        # Convert tokens to IDs
         token_ids = [
             self.vocab.get(token, self.special_token_ids['unk_token'])
             for token in tokens
         ]
         
-        # Add special tokens
         if add_special_tokens:
             token_ids = (
                 [self.special_token_ids['bos_token']] +
@@ -251,15 +276,7 @@ class WebDevTokenizer:
         return token_ids
     
     def decode(self, token_ids: List[int], skip_special_tokens: bool = True) -> str:
-        """
-        Decode token IDs to text
-        
-        Args:
-            token_ids: List of token IDs
-            skip_special_tokens: Skip special tokens in output
-        Returns:
-            Decoded text
-        """
+        """Decode token IDs back to text."""
         special_ids = set(self.special_token_ids.values())
         
         tokens = []
@@ -268,16 +285,19 @@ class WebDevTokenizer:
                 continue
             tokens.append(self.inverse_vocab.get(token_id, self.special_tokens['unk_token']))
         
-        # Join tokens and clean up
         text = ''.join(tokens)
+        if self.byte_level:
+            byte_arr = bytearray(
+                self.byte_decoder[ch] for ch in text if ch in self.byte_decoder
+            )
+            return byte_arr.decode("utf-8", errors="replace")
+
         text = text.replace('</w>', ' ')
         text = text.replace('▁', ' ')
         text = text.replace('Ċ', '\n')
         text = text.replace('Ĉ', '    ')
         text = text.replace('Ġ', ' ')
-        text = text.strip()
-        
-        return text
+        return text.strip()
     
     def save(self, save_path: Path):
         """Save tokenizer to disk"""
@@ -297,6 +317,7 @@ class WebDevTokenizer:
             'vocab_size': self.vocab_size,
             'special_tokens': self.special_tokens,
             'special_token_ids': self.special_token_ids,
+            'byte_level': self.byte_level,
         }
         with open(save_path / 'config.json', 'w', encoding='utf-8') as f:
             json.dump(config, f, indent=2)
@@ -312,10 +333,11 @@ class WebDevTokenizer:
         with open(load_path / 'config.json', 'r', encoding='utf-8') as f:
             config = json.load(f)
         
-        # Create tokenizer instance
+        # Create tokenizer instance (default byte_level=False for legacy saved configs)
         tokenizer = cls(
             vocab_size=config['vocab_size'],
-            special_tokens=config['special_tokens']
+            special_tokens=config['special_tokens'],
+            byte_level=config.get('byte_level', False),
         )
         
         # Load vocabulary

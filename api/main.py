@@ -3,7 +3,7 @@ FastAPI Backend for Web Development LLM
 Provides REST API for model inference and card generation
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,7 +20,10 @@ from card_generator import CardGenerator
 from universal_card_generator import UniversalCardGenerator
 from domain_manager import get_domain_manager
 from rag_engine import get_rag_engine
-from evaluator import evaluate_tokenizer_fidelity
+from evaluator import evaluate_tokenizer_fidelity, run_domain_benchmark
+from distiller import DomainDistiller
+from quantizer import export_portable_bundle
+from job_runner import get_job_manager
 from inference import InferenceEngine
 from config import DataConfig, InferenceConfig, ModelConfig
 
@@ -68,6 +71,21 @@ class AddKnowledgeRequest(BaseModel):
     title: str = Field(..., description="Document or fact title")
     content: str = Field(..., description="Knowledge content for RAG grounding")
     tags: Optional[List[str]] = Field(None, description="Search tags")
+
+
+class TrainDomainRequest(BaseModel):
+    mode: str = Field("dora", description="lora, dora, moe_lora, dpo, or grpo")
+    epochs: int = Field(2, ge=1, le=20)
+    batch_size: int = Field(2, ge=1, le=32)
+    learning_rate: float = Field(3e-4)
+    rank: int = Field(16, ge=2, le=64)
+    alpha: float = Field(32.0)
+    num_experts: int = Field(4, ge=2, le=8)
+    top_k: int = Field(2, ge=1, le=4)
+
+
+class ExportBundleRequest(BaseModel):
+    bits: int = Field(8, description="Quantization bit width: 8 or 4")
 
 
 class GenerateBatchRequest(BaseModel):
@@ -293,6 +311,95 @@ async def add_domain_knowledge(domain_id: str, request: AddKnowledgeRequest):
         tags=request.tags,
     )
     return {"status": "indexed", "domain_id": domain_id, "entry": entry}
+
+
+@app.post("/domains/{domain_id}/upload")
+async def upload_domain_document(domain_id: str, file: UploadFile = File(...)):
+    """Upload and chunk a .txt, .md, .docx, .json, or .jsonl document into domain RAG."""
+    try:
+        raw_bytes = await file.read()
+        rag = get_rag_engine()
+        chunks_added = rag.ingest_file(domain_id, file.filename or "document.txt", raw_bytes)
+        return {
+            "status": "ingested",
+            "domain_id": domain_id,
+            "filename": file.filename,
+            "chunks_indexed": chunks_added,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/domains/{domain_id}/distill")
+async def distill_domain_datasets(domain_id: str):
+    """Automatically distill SFT (train.jsonl), DPO (dpo.jsonl), and eval.jsonl from RAG docs."""
+    try:
+        distiller = DomainDistiller()
+        report = distiller.distill_domain(domain_id)
+        get_rag_engine().rebuild_domain(domain_id)
+        return {"status": "distilled", "report": report}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/domains/{domain_id}/train")
+async def start_domain_training(domain_id: str, request: TrainDomainRequest):
+    """Launch an asynchronous domain training job (LoRA, DoRA, MoE-LoRA, DPO, or GRPO)."""
+    jm = get_job_manager()
+    dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
+    job = jm.start_job(
+        domain_id=domain_id,
+        mode=request.mode,
+        epochs=request.epochs,
+        batch_size=request.batch_size,
+        learning_rate=request.learning_rate,
+        rank=request.rank,
+        alpha=request.alpha,
+        num_experts=request.num_experts,
+        top_k=request.top_k,
+        on_complete=lambda d: dm.discover_domains(),
+    )
+    return job
+
+
+@app.get("/domains/{domain_id}/train-status")
+async def get_domain_training_status(domain_id: str):
+    """Poll live training status, epoch loss, and validation perplexity."""
+    return get_job_manager().get_status(domain_id)
+
+
+@app.post("/domains/{domain_id}/benchmark")
+async def benchmark_domain(domain_id: str):
+    """Run quantitative RAG Recall@3, Distinct-n, AST syntax, and Perplexity benchmark."""
+    rag = get_rag_engine()
+    model = card_generator.model if card_generator else None
+    tokenizer = card_generator.tokenizer if card_generator else None
+    return run_domain_benchmark(
+        domain_id=domain_id,
+        rag_engine=rag,
+        model=model,
+        tokenizer=tokenizer,
+        device=device,
+    )
+
+
+@app.post("/domains/{domain_id}/export")
+async def export_domain_bundle(domain_id: str, request: ExportBundleRequest):
+    """Quantize model to INT8/INT4 and export a portable edge bundle."""
+    if card_generator is None or card_generator.model is None:
+        raise HTTPException(status_code=503, detail="Base neural model not loaded")
+    try:
+        manifest = export_portable_bundle(
+            model=card_generator.model,
+            domain_id=domain_id,
+            domains_dir=DataConfig.base_dir / "domains",
+            tokenizer_dir=DataConfig.tokenizer_dir,
+            output_dir=DataConfig.base_dir / "exports",
+            bits=request.bits,
+        )
+        return {"status": "exported", "manifest": manifest}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/generate-card", response_model=GenerateCardResponse)

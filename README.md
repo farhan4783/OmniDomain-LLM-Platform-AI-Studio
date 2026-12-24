@@ -16,22 +16,27 @@ machine_learning/
 │   ├── cybersecurity/         # Threat intel & vulnerability defense manifest, RAG docs & data
 │   └── edtech/                # STEM tutoring & conceptual lessons manifest, RAG docs & data
 ├── src/                       # Core ML & Adaptation source code
-│   ├── model.py               # Transformer (GQA, SDPA, RMSNorm, RoPE, SwiGLU, KV Cache, Streaming)
+│   ├── model.py               # Transformer (GQA, SDPA, Checkpointing, RoPE, SwiGLU, KV Cache, Streaming)
 │   ├── lora.py                # PEFT Engine: LoRA, DoRA & Multi-Adapter Weighted Blending
+│   ├── moe_lora.py            # Token-Level Mixture-of-LoRA-Experts Router + Load Balancing
 │   ├── domain_router.py       # Semantic Multi-Domain Query Router
 │   ├── domain_manager.py      # Domain discovery, adapter hot-swapping & blending orchestrator
-│   ├── rag_engine.py          # Hybrid BM25 RAG Engine & dynamic knowledge ingestion
+│   ├── rag_engine.py          # Hybrid BM25 + Vector RRF RAG Engine & .docx/.md/.jsonl ingestion
+│   ├── distiller.py           # Automated SFT/DPO/Eval dataset distillation from domain docs
+│   ├── quantizer.py           # Group-wise INT8/INT4 quantization & edge bundle exporter
+│   ├── job_runner.py          # Background training & alignment job manager
 │   ├── universal_card_generator.py # Schema-driven RAG-grounded knowledge card generator
-│   ├── train_domain.py        # Universal domain SFT + LoRA/DoRA training CLI
-│   ├── evaluator.py           # Perplexity, Distinct-n, Tokenizer fidelity & adapter evaluator
-│   ├── tokenizer.py           # Whitespace-preserving BPE tokenizer
+│   ├── train_domain.py        # Universal domain SFT + LoRA/DoRA/MoE-LoRA training CLI
+│   ├── train_dpo.py           # Post-training DPO & GRPO preference alignment CLI
+│   ├── evaluator.py           # Perplexity, Distinct-n, AST syntax, Recall@3 & Benchmark harness
+│   ├── tokenizer.py           # Lossless Byte-Level BPE tokenizer
 │   ├── dataset.py             # PyTorch Dataset & DataLoader pipelines
 │   ├── train.py               # Pretraining loop with AMP & gradient accumulation
 │   ├── config.py              # Architecture & training hyperparameters
 │   ├── card_generator.py      # Knowledge card generator interface
 │   └── inference.py           # Grounded RAG + Autoregressive neural generation & streaming
 ├── data/
-│   ├── domain_data_gen.py     # Generates SFT instruction datasets & RAG docs for any domain
+│   ├── domain_data_gen.py     # Generates SFT, DPO, & RAG docs for any domain
 │   ├── data_collector.py      # Scrapes documentation & builds corpus
 │   ├── preprocessor.py        # Text cleaning, normalization & dataset splits
 │   └── processed/             # train.json, val.json, test.json
@@ -43,15 +48,16 @@ machine_learning/
 │   └── routes.py              # API route definitions
 ├── frontend/                  # Multi-Domain React Web Studio
 │   ├── index.html             # HTML5 shell with Google Fonts & Lucide icons
-│   ├── app.jsx                # Interactive React studio with Auto-Route, SSE & Domain Studio
+│   ├── app.jsx                # Interactive React studio with Auto-Route, SSE, Studio & Benchmarks
 │   ├── style.css              # Glassmorphism dark mode design system
 │   └── package.json           # React frontend metadata
-├── tests/                     # Pytest test suite (20 passing tests)
+├── tests/                     # Pytest test suite (27 passing tests)
 │   ├── test_model.py          # Model architecture & generation tests
 │   ├── test_tokenizer.py      # Tokenizer & whitespace preservation tests
 │   ├── test_domain_adaptation.py # LoRA injection, domain switching & card synthesis tests
-│   └── test_upgrades.py       # GQA, SDPA, DoRA, Blending, Router, RAG & Evaluator tests
-├── upgrade.md                 # Deep research survey & next-generation upgrade roadmap
+│   ├── test_upgrades.py       # GQA, SDPA, DoRA, Blending, Router, RAG & Evaluator tests
+│   └── test_v2_upgrades.py    # MoE-LoRA, DPO/GRPO, RRF, Byte-BPE, Distiller, Quantizer & API tests
+├── upgrade.md                 # Deep research survey & upgrade roadmap status
 └── requirements.txt
 ```
 
@@ -71,14 +77,18 @@ python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
 
-# 2. Run unit test suite (20 tests verifying GQA, DoRA, RAG, Routing & Architecture)
+# 2. Run unit test suite (27 tests verifying all architecture, PEFT, RAG & quantization modules)
 pytest tests/ -v
 
-# 3. Generate domain instruction datasets & RAG knowledge stores
+# 3. Generate SFT, DPO, & RAG knowledge stores across domains
 python data/domain_data_gen.py
 
-# 4. Fine-tune for any domain using DoRA or LoRA (e.g., Medical)
+# 4. Fine-tune for any domain using DoRA, LoRA, or Token-Level MoE-LoRA
 python src/train_domain.py --domain medical --dora --epochs 3 --batch_size 4
+python src/train_domain.py --domain cybersecurity --moe --num_experts 4 --top_k 2 --epochs 2
+
+# 5. Align with DPO or GRPO safety/reasoning preference pairs
+python src/train_dpo.py --domain medical --method dpo --epochs 2
 
 # 5. Start the Web Studio & API Server
 python -m uvicorn main:app --app-dir api --host 127.0.0.1 --port 8000 --reload
@@ -93,7 +103,11 @@ Navigate to **`http://localhost:8000`** to access the OmniDomain AI Studio!
 - `POST /domains/select` - Hot-swap active domain and LoRA/DoRA adapter (`{"domain_id": "medical"}`)
 - `POST /domains/route` - Classify query across domains and return affinity weights
 - `POST /domains/create` - Dynamically register a new vertical domain manifest
-- `GET /domains/{domain_id}/knowledge` & `POST /domains/{domain_id}/knowledge` - Inspect or ingest domain RAG knowledge
+- `GET /domains/{domain_id}/knowledge`, `POST /domains/{domain_id}/knowledge`, & `POST /domains/{domain_id}/upload` - Inspect, add, or upload `.txt/.md/.docx/.json/.jsonl` RAG knowledge
+- `POST /domains/{domain_id}/distill` - Auto-distill SFT (`train.jsonl`), DPO (`dpo.jsonl`), and `eval.jsonl` datasets
+- `POST /domains/{domain_id}/train` & `GET /domains/{domain_id}/train-status` - Launch & monitor background LoRA/DoRA/MoE-LoRA/DPO/GRPO jobs
+- `POST /domains/{domain_id}/benchmark` - Run RAG Recall@3, Distinct-n, AST syntax & Perplexity benchmark
+- `POST /domains/{domain_id}/export` - Export INT8 or packed INT4 quantized edge bundle
 - `POST /generate-card` - Generate a RAG-grounded knowledge card (supports `domain_id: "auto"`)
 - `POST /generate-text` - Grounded RAG or neural text generation
 - `POST /generate-stream` - Real-time Server-Sent Events (SSE) token streaming

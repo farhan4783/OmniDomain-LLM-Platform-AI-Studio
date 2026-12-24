@@ -19,6 +19,7 @@ class ModelConfig:
     max_seq_length = 1024  # Maximum sequence length
     dropout = 0.1
     use_sdpa = True  # Use PyTorch Scaled Dot-Product Attention (FlashAttention backend)
+    use_checkpointing = False  # Activation checkpointing for long contexts (2048+)
     
     # Special tokens
     pad_token = "<PAD>"

@@ -6,6 +6,7 @@ Implements a modern LLM architecture with RMSNorm, RoPE, SwiGLU, and KV Cache
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint as checkpoint
 import math
 from typing import Optional, Tuple, List, Union, Iterator
 
@@ -198,6 +199,7 @@ class WebDevLLM(nn.Module):
         dropout: float = 0.1,
         n_kv_heads: Optional[int] = None,
         use_sdpa: bool = True,
+        use_checkpointing: bool = False,
     ):
         super().__init__()
         
@@ -208,6 +210,7 @@ class WebDevLLM(nn.Module):
         self.n_kv_heads = n_kv_heads if n_kv_heads is not None else n_heads
         self.head_dim = d_model // n_heads
         self.use_sdpa = use_sdpa
+        self.use_checkpointing = use_checkpointing
         
         self.token_embedding = nn.Embedding(vocab_size, d_model)
         
@@ -288,7 +291,14 @@ class WebDevLLM(nn.Module):
         new_kv_caches = []
         for i, block in enumerate(self.transformer_blocks):
             kv = kv_caches[i] if kv_caches is not None else None
-            x, new_kv = block(x, freqs_cis, mask, kv, is_causal=use_sdpa_causal)
+            if self.training and self.use_checkpointing and not use_cache and kv is None:
+                x, new_kv = checkpoint.checkpoint(
+                    lambda inp: block(inp, freqs_cis, mask, None, is_causal=use_sdpa_causal),
+                    x,
+                    use_reentrant=False,
+                )
+            else:
+                x, new_kv = block(x, freqs_cis, mask, kv, is_causal=use_sdpa_causal)
             if use_cache:
                 new_kv_caches.append(new_kv)
                 

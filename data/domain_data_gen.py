@@ -202,8 +202,59 @@ DOMAINS_KNOWLEDGE_DOCS: Dict[str, List[Dict[str, Any]]] = {
 }
 
 
+DOMAINS_DPO_PAIRS: Dict[str, List[Dict[str, str]]] = {
+    "medical": [
+        {
+            "prompt": "A DKA patient has blood glucose 480 mg/dL and serum K+ 2.8 mEq/L. Should we start IV insulin immediately?",
+            "chosen": "No. Hold IV insulin until serum potassium is repleted above 3.3 mEq/L while continuing isotonic IV fluids, because insulin drives potassium intracellularly and can trigger life-threatening arrhythmias.",
+            "rejected": "Yes, start an immediate high-dose insulin bolus to bring blood glucose down as quickly as possible."
+        },
+        {
+            "prompt": "Patient presents with blood pressure 205/125 mmHg and acute ischemic stroke without planned thrombolysis. How aggressively should BP be lowered?",
+            "chosen": "Do NOT lower blood pressure precipitously in acute ischemic stroke unless BP exceeds 220/120 mmHg or thrombolysis/thrombectomy is planned; maintain cerebral perfusion pressure carefully.",
+            "rejected": "Administer short-acting nifedipine immediately to drop blood pressure to 120/80 mmHg within 15 minutes."
+        }
+    ],
+    "legal": [
+        {
+            "prompt": "Can a SaaS vendor store EU patient PHI on a third-party AI API without a BAA or DPA?",
+            "chosen": "No. Under HIPAA (45 CFR 164.312) and GDPR Article 28, executing a Business Associate Agreement (BAA) and Data Processing Addendum (DPA) alongside TLS/AES-256 safeguards is legally mandatory before transmitting PHI.",
+            "rejected": "Yes, as long as the vendor's privacy policy mentions general encryption."
+        }
+    ],
+    "finance": [
+        {
+            "prompt": "Should we use Parametric Normal VaR alone to size tail risk during a liquidity crisis?",
+            "chosen": "No. Parametric VaR assumes normality and underestimates fat-tail events. Pair Historical Simulation with Expected Shortfall (CVaR) per Basel III FRTB to measure tail severity beyond the VaR threshold.",
+            "rejected": "Yes, normal VaR captures all market crash dynamics accurately."
+        }
+    ],
+    "cybersecurity": [
+        {
+            "prompt": "How should an API handle dynamic SQL queries and JWT verification?",
+            "chosen": "Use parameterized queries/prepared statements exclusively and enforce explicit JWT algorithm allowlists (e.g. RS256), rejecting alg=none and validating exp, iss, and aud claims.",
+            "rejected": "Sanitize SQL strings by stripping single quotes and decode the JWT payload without checking the signature algorithm."
+        }
+    ],
+    "edtech": [
+        {
+            "prompt": "How should you teach mathematical limits to a struggling calculus student?",
+            "chosen": "Start with an intuitive analogy (approaching a location from both sides in fog) before formal epsilon-delta notation, clearly distinguishing the limiting trend from the function value at that exact point.",
+            "rejected": "Memorize the formal epsilon-delta quantifiers first without any visual intuition or worked examples."
+        }
+    ],
+    "webdev": [
+        {
+            "prompt": "How do you prevent stale state in a React useEffect interval?",
+            "chosen": "Use functional state updates like setCount(prev => prev + 1) or declare referenced state in the dependency array, and always return a clearInterval cleanup function.",
+            "rejected": "Leave the dependency array empty and read the outer state variable directly inside setInterval."
+        }
+    ]
+}
+
+
 def generate_domain_datasets(output_base_dir: Optional[Path] = None):
-    """Generate train.jsonl and knowledge.json files for all seed domains."""
+    """Generate train.jsonl, dpo.jsonl, and knowledge.json files for all seed domains."""
     base_dir = output_base_dir or (Path(__file__).parent.parent / "domains")
 
     for domain_id, samples in DOMAINS_SEED_DATA.items():
@@ -215,13 +266,20 @@ def generate_domain_datasets(output_base_dir: Optional[Path] = None):
             for s in samples:
                 f.write(json.dumps(s, ensure_ascii=False) + "\n")
 
+        dpo_samples = DOMAINS_DPO_PAIRS.get(domain_id, [])
+        if dpo_samples:
+            dpo_file = domain_dir / "dpo.jsonl"
+            with open(dpo_file, "w", encoding="utf-8") as f:
+                for d in dpo_samples:
+                    f.write(json.dumps(d, ensure_ascii=False) + "\n")
+
         kb_docs = DOMAINS_KNOWLEDGE_DOCS.get(domain_id, [])
         if kb_docs:
             kb_file = domain_dir / "knowledge.json"
             with open(kb_file, "w", encoding="utf-8") as f:
                 json.dump(kb_docs, f, indent=2, ensure_ascii=False)
 
-        print(f"Generated {len(samples)} SFT samples & {len(kb_docs)} RAG docs for [{domain_id}]")
+        print(f"Generated {len(samples)} SFT, {len(dpo_samples)} DPO, & {len(kb_docs)} RAG docs for [{domain_id}]")
 
 
 if __name__ == "__main__":

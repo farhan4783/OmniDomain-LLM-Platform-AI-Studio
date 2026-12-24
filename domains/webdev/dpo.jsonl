@@ -1,0 +1,1 @@
+{"prompt": "How do you prevent stale state in a React useEffect interval?", "chosen": "Use functional state updates like setCount(prev => prev + 1) or declare referenced state in the dependency array, and always return a clearInterval cleanup function.", "rejected": "Leave the dependency array empty and read the outer state variable directly inside setInterval."}

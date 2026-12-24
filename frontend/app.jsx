@@ -919,7 +919,7 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
 }
 
 // ==========================================
-// 4. Domain & Knowledge Studio View
+// 4. Domain, Knowledge & Training Studio View
 // ==========================================
 function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
   const [domainId, setDomainId] = useState('');
@@ -932,7 +932,30 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
   const [kbTitle, setKbTitle] = useState('');
   const [kbContent, setKbContent] = useState('');
   const [kbTags, setKbTags] = useState('');
+  const [uploadFile, setUploadFile] = useState(null);
+
+  const [trainDomain, setTrainDomain] = useState('medical');
+  const [trainMode, setTrainMode] = useState('dora');
+  const [trainEpochs, setTrainEpochs] = useState(2);
+  const [trainRank, setTrainRank] = useState(16);
+  const [jobStatus, setJobStatus] = useState(null);
   const [statusMsg, setStatusMsg] = useState('');
+
+  useEffect(() => {
+    if (!trainDomain) return;
+    const poll = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/domains/${encodeURIComponent(trainDomain)}/train-status`);
+        if (res.ok) {
+          const data = await res.json();
+          setJobStatus(data);
+        }
+      } catch {}
+    };
+    poll();
+    const timer = setInterval(poll, 2000);
+    return () => clearInterval(timer);
+  }, [trainDomain]);
 
   const handleCreateDomain = async (e) => {
     e.preventDefault();
@@ -977,7 +1000,7 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
         }),
       });
       if (!res.ok) throw new Error(await res.text());
-      setStatusMsg(`Indexed "${kbTitle}" into [${kbDomain}] RAG repository!`);
+      setStatusMsg(`Indexed "${kbTitle}" into [${kbDomain}] Hybrid RRF RAG repository!`);
       setKbTitle('');
       setKbContent('');
       setKbTags('');
@@ -986,12 +1009,66 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
     }
   };
 
+  const handleFileUpload = async () => {
+    if (!uploadFile) return;
+    setStatusMsg('');
+    try {
+      const formData = new FormData();
+      formData.append('file', uploadFile);
+      const res = await fetch(`${API_BASE}/domains/${encodeURIComponent(kbDomain)}/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Upload failed');
+      setStatusMsg(`Uploaded "${data.filename}" (${data.chunks_indexed} chunks indexed into [${kbDomain}] RAG)!`);
+      setUploadFile(null);
+    } catch (err) {
+      setStatusMsg(`Error: ${err.message}`);
+    }
+  };
+
+  const handleDistill = async () => {
+    setStatusMsg('');
+    try {
+      const res = await fetch(`${API_BASE}/domains/${encodeURIComponent(trainDomain)}/distill`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Distillation failed');
+      const r = data.report;
+      setStatusMsg(`Distilled [${trainDomain}]: ${r.total_sft} SFT, ${r.total_dpo} DPO, and ${r.eval_cases} Eval cases ready!`);
+    } catch (err) {
+      setStatusMsg(`Error: ${err.message}`);
+    }
+  };
+
+  const handleStartTraining = async () => {
+    setStatusMsg('');
+    try {
+      const res = await fetch(`${API_BASE}/domains/${encodeURIComponent(trainDomain)}/train`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: trainMode,
+          epochs: parseInt(trainEpochs),
+          batch_size: 2,
+          rank: parseInt(trainRank),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Training launch failed');
+      setJobStatus(data);
+      setStatusMsg(`Started ${trainMode.toUpperCase()} training job for [${trainDomain}]!`);
+    } catch (err) {
+      setStatusMsg(`Error: ${err.message}`);
+    }
+  };
+
   return (
     <div>
       <div className="hero">
-        <h1 className="hero-title">Domain & Knowledge Studio</h1>
+        <h1 className="hero-title">Domain, Knowledge & Training Studio</h1>
         <p className="hero-subtitle">
-          Launch brand-new AI domains for any field in daily life and ingest custom documents into Hybrid RAG memory in real time.
+          Register new AI fields, upload documents into Hybrid RRF RAG, auto-distill SFT/DPO datasets, and train DoRA/MoE-LoRA/DPO adapters in-browser.
         </p>
       </div>
 
@@ -1001,7 +1078,7 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
         </div>
       )}
 
-      <div className="generator-layout">
+      <div className="generator-layout" style={{ marginBottom: '2rem' }}>
         <div className="glass-panel">
           <h2 className="panel-title"><span>✨</span> Register New Domain</h2>
           <form onSubmit={handleCreateDomain}>
@@ -1030,23 +1107,30 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
         </div>
 
         <div className="glass-panel">
-          <h2 className="panel-title"><span>📥</span> Ingest Custom Domain Knowledge (RAG)</h2>
-          <form onSubmit={handleAddKnowledge}>
-            <div className="form-group">
-              <label className="form-label">Target Domain</label>
-              <select className="form-select" value={kbDomain} onChange={e => setKbDomain(e.target.value)}>
-                {domains.map(d => (
-                  <option key={d.id} value={d.id}>{d.icon} {d.name}</option>
-                ))}
-              </select>
+          <h2 className="panel-title"><span>📥</span> Ingest Knowledge & Files (RRF RAG)</h2>
+          <div className="form-group">
+            <label className="form-label">Target Domain</label>
+            <select className="form-select" value={kbDomain} onChange={e => setKbDomain(e.target.value)}>
+              {domains.map(d => (
+                <option key={d.id} value={d.id}>{d.icon} {d.name}</option>
+              ))}
+            </select>
+          </div>
+          <div className="form-group" style={{ padding: '0.85rem', borderRadius: '10px', background: 'rgba(255,255,255,0.03)', border: '1px dashed rgba(56,189,248,0.4)' }}>
+            <label className="form-label">Upload File (.txt, .md, .docx, .json, .jsonl)</label>
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              <input type="file" accept=".txt,.md,.docx,.json,.jsonl,.pdf" onChange={e => setUploadFile(e.target.files?.[0] || null)} style={{ fontSize: '0.8rem', color: '#cbd5e1' }} />
+              <button type="button" className="btn-secondary" onClick={handleFileUpload} disabled={!uploadFile}>Upload & Chunk</button>
             </div>
+          </div>
+          <form onSubmit={handleAddKnowledge}>
             <div className="form-group">
               <label className="form-label">Document / Protocol Title</label>
               <input className="form-input" placeholder="e.g. Updated Clinical Triage Rule" value={kbTitle} onChange={e => setKbTitle(e.target.value)} required />
             </div>
             <div className="form-group">
               <label className="form-label">Knowledge Content</label>
-              <textarea className="form-textarea" rows="5" placeholder="Paste domain guidelines, procedures, statutes, or facts..." value={kbContent} onChange={e => setKbContent(e.target.value)} required />
+              <textarea className="form-textarea" rows="4" placeholder="Paste domain guidelines, procedures, statutes, or facts..." value={kbContent} onChange={e => setKbContent(e.target.value)} required />
             </div>
             <div className="form-group">
               <label className="form-label">Search Tags (comma separated)</label>
@@ -1056,15 +1140,79 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
           </form>
         </div>
       </div>
+
+      {/* In-Browser Training Job Runner */}
+      <div className="glass-panel">
+        <h2 className="panel-title"><span>🚀</span> In-Browser Adapter Training & Alignment Runner</h2>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '1rem', marginBottom: '1.25rem' }}>
+          <div className="form-group" style={{ margin: 0 }}>
+            <label className="form-label">Target Domain</label>
+            <select className="form-select" value={trainDomain} onChange={e => setTrainDomain(e.target.value)}>
+              {domains.map(d => (
+                <option key={d.id} value={d.id}>{d.icon} {d.name}</option>
+              ))}
+            </select>
+          </div>
+          <div className="form-group" style={{ margin: 0 }}>
+            <label className="form-label">Adaptation / Alignment Mode</label>
+            <select className="form-select" value={trainMode} onChange={e => setTrainMode(e.target.value)}>
+              <option value="dora">DoRA (Weight-Decomposed LoRA)</option>
+              <option value="lora">Standard LoRA</option>
+              <option value="moe_lora">Token-Level MoE-LoRA (4 Experts)</option>
+              <option value="dpo">DPO Preference Alignment</option>
+              <option value="grpo">GRPO Reasoning Alignment</option>
+            </select>
+          </div>
+          <div className="form-group" style={{ margin: 0 }}>
+            <label className="form-label">Epochs ({trainEpochs})</label>
+            <input type="range" min="1" max="10" value={trainEpochs} onChange={e => setTrainEpochs(e.target.value)} className="form-range" />
+          </div>
+          <div className="form-group" style={{ margin: 0 }}>
+            <label className="form-label">Adapter Rank ({trainRank})</label>
+            <input type="range" min="4" max="32" step="4" value={trainRank} onChange={e => setTrainRank(e.target.value)} className="form-range" />
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+          <button type="button" className="btn-secondary" onClick={handleDistill}>
+            <span>🧪</span> 1. Auto-Distill SFT & DPO Data
+          </button>
+          <button type="button" className="btn-primary" style={{ width: 'auto', padding: '0.7rem 1.5rem' }} onClick={handleStartTraining} disabled={jobStatus?.status === 'running'}>
+            {jobStatus?.status === 'running' ? 'Training Running...' : `⚡ 2. Start ${trainMode.toUpperCase()} Training`}
+          </button>
+        </div>
+
+        {jobStatus && jobStatus.status !== 'idle' && (
+          <div style={{ padding: '1rem', borderRadius: '12px', background: 'rgba(15, 23, 42, 0.7)', border: '1px solid var(--border-subtle)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem', fontSize: '0.9rem' }}>
+              <span>Job Status: <strong style={{ color: jobStatus.status === 'completed' ? '#10b981' : (jobStatus.status === 'failed' ? '#ef4444' : '#38bdf8') }}>{jobStatus.status.toUpperCase()}</strong> ({jobStatus.mode})</span>
+              <span>Epoch {jobStatus.current_epoch || 0} / {jobStatus.epochs || trainEpochs}</span>
+            </div>
+            {jobStatus.history && jobStatus.history.length > 0 && (
+              <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                {jobStatus.history.map((h, i) => (
+                  <span key={i} className="card-badge">
+                    Ep {h.epoch}: loss {h.train_loss}{h.val_perplexity ? ` · PPL ${h.val_perplexity}` : ''}
+                  </span>
+                ))}
+              </div>
+            )}
+            {jobStatus.error && <div style={{ color: '#fca5a5', marginTop: '0.5rem', fontSize: '0.85rem' }}>{jobStatus.error}</div>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
 
 // ==========================================
-// 5. Model Diagnostics View
+// 5. Model Diagnostics, Benchmark & Edge Export View
 // ==========================================
 function DiagnosticsView({ backendStatus, modelInfo }) {
   const [metrics, setMetrics] = useState(null);
+  const [benchDomain, setBenchDomain] = useState('medical');
+  const [benchResult, setBenchResult] = useState(null);
+  const [exportResult, setExportResult] = useState(null);
 
   useEffect(() => {
     fetch(`${API_BASE}/diagnostics/metrics`)
@@ -1073,12 +1221,26 @@ function DiagnosticsView({ backendStatus, modelInfo }) {
       .catch(() => {});
   }, []);
 
+  const handleBenchmark = async () => {
+    const res = await fetch(`${API_BASE}/domains/${encodeURIComponent(benchDomain)}/benchmark`, { method: 'POST' });
+    if (res.ok) setBenchResult(await res.json());
+  };
+
+  const handleExport = async (bits) => {
+    const res = await fetch(`${API_BASE}/domains/${encodeURIComponent(benchDomain)}/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bits }),
+    });
+    if (res.ok) setExportResult(await res.json());
+  };
+
   return (
     <div>
       <div className="hero">
-        <h1 className="hero-title">Model Architecture & Diagnostics</h1>
+        <h1 className="hero-title">Model Architecture, Benchmarks & Edge Export</h1>
         <p className="hero-subtitle">
-          Technical specifications, GQA + DoRA adapter metrics, tokenizer fidelity, and runtime status.
+          Technical specifications, GQA + DoRA/MoE adapter metrics, quantitative benchmarks, and INT4/INT8 quantization export.
         </p>
       </div>
 
@@ -1120,6 +1282,32 @@ function DiagnosticsView({ backendStatus, modelInfo }) {
         </div>
       </div>
 
+      {/* Benchmark & Quantized Edge Export Controls */}
+      <div className="glass-panel" style={{ marginBottom: '2rem' }}>
+        <h2 className="panel-title"><span>📊</span> Domain Evaluation Benchmark & INT4/INT8 Edge Export</h2>
+        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '1rem' }}>
+          <select className="form-select" style={{ width: '240px' }} value={benchDomain} onChange={e => setBenchDomain(e.target.value)}>
+            {(metrics?.domains || [{ id: 'medical', name: 'Medical' }, { id: 'legal', name: 'Legal' }, { id: 'finance', name: 'Finance' }, { id: 'cybersecurity', name: 'Cybersecurity' }, { id: 'edtech', name: 'EdTech' }, { id: 'webdev', name: 'WebDev' }]).map(d => (
+              <option key={d.id} value={d.id}>{d.name}</option>
+            ))}
+          </select>
+          <button className="btn-secondary" onClick={handleBenchmark}>Run Domain Benchmark</button>
+          <button className="btn-secondary" onClick={() => handleExport(8)}>Export INT8 Edge Bundle</button>
+          <button className="btn-secondary" onClick={() => handleExport(4)}>Export INT4 Edge Bundle</button>
+        </div>
+        {benchResult && (
+          <div style={{ padding: '1rem', borderRadius: '10px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-subtle)', marginBottom: '0.75rem', fontSize: '0.85rem' }}>
+            <strong>Benchmark [{benchResult.domain_id}]</strong>: Eval Cases: {benchResult.eval_cases} · RAG Recall@3: <strong>{Math.round(benchResult.rag_recall_at_3 * 100)}%</strong> · Distinct-1: {benchResult.distinct_1} · Distinct-2: {benchResult.distinct_2}
+            {benchResult.neural_perplexity ? ` · Neural PPL: ${benchResult.neural_perplexity.perplexity}` : ''}
+          </div>
+        )}
+        {exportResult?.manifest && (
+          <div style={{ padding: '1rem', borderRadius: '10px', background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.35)', fontSize: '0.85rem', color: '#6ee7b7' }}>
+            Exported INT{exportResult.manifest.quantization_bits} bundle ({exportResult.manifest.original_mb} MB → <strong>{exportResult.manifest.quantized_mb} MB</strong>, {exportResult.manifest.compression_ratio}x compression) at <code>{exportResult.manifest.bundle_dir}</code>
+          </div>
+        )}
+      </div>
+
       {metrics && metrics.domains && (
         <div className="glass-panel" style={{ marginBottom: '2rem' }}>
           <h2 className="panel-title"><span>🧩</span> Registered Domain Adapters & RAG Indices</h2>
@@ -1152,16 +1340,16 @@ function DiagnosticsView({ backendStatus, modelInfo }) {
           </div>
 
           <div style={{ padding: '1rem', background: 'rgba(255,255,255,0.02)', borderRadius: '12px', border: '1px solid var(--border-subtle)' }}>
-            <h3 style={{ color: '#ec4899', marginBottom: '0.4rem' }}>DoRA & Multi-LoRA Blending</h3>
+            <h3 style={{ color: '#ec4899', marginBottom: '0.4rem' }}>DoRA, MoE-LoRA & DPO/GRPO</h3>
             <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              Supports Weight-Decomposed Low-Rank Adaptation (DoRA) and LoRA-Hub style dynamic blending across domains for cross-disciplinary queries.
+              Supports Weight-Decomposed LoRA (DoRA), token-level MoE-LoRA expert routing, multi-adapter blending, and DPO/GRPO preference alignment.
             </p>
           </div>
 
           <div style={{ padding: '1rem', background: 'rgba(255,255,255,0.02)', borderRadius: '12px', border: '1px solid var(--border-subtle)' }}>
-            <h3 style={{ color: '#06b6d4', marginBottom: '0.4rem' }}>Hybrid BM25 RAG & SSE</h3>
+            <h3 style={{ color: '#06b6d4', marginBottom: '0.4rem' }}>Hybrid RRF RAG & INT4/8 Edge</h3>
             <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-              Grounds every domain card and Q&A response with verifiable citations from per-domain knowledge stores and real-time token streaming.
+              Fuses BM25 + TF-IDF vector search via Reciprocal Rank Fusion, supports .docx/.md/.jsonl upload, and exports quantized INT4/INT8 bundles.
             </p>
           </div>
         </div>
