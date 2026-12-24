@@ -71,7 +71,97 @@ All 7 roadmap upgrades below have been implemented and verified in the codebase:
 
 ---
 
-## 5. Quick Reference: Commands Available Today
+## 5. Next-Frontier Upgrades Roadmap (`v3.1` → `v4.0`) — What We Can Build Next
+
+Now that the core OmniDomain foundation (GQA + SDPA, DoRA, Token-Level MoE-LoRA, DPO/GRPO, Hybrid RRF RAG, Byte-Level BPE, Distiller, INT4/INT8 Quantizer, and In-Browser Job Runner) is implemented and verified (`27/27` tests passing), here are the highest-impact upgrades to take this project into **production-grade, frontier multi-domain AI**:
+
+---
+
+### Priority 1 — Architecture & Neural Backbone Scale-Up
+
+#### Upgrade A: Multi-Domain GQA Backbone Pretraining (`d_model=768`, Byte-Level BPE `32k`)
+- **Current Gap**: The local checkpoint ([models/checkpoints/best_model.pt](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/models/checkpoints/best_model.pt)) is a 4-layer (`d_model=256`, `vocab_size=5000`) dev checkpoint trained for 1 epoch on WebDev text, so raw neural generation (`mode="neural"`) still lacks deep cross-domain fluency compared to Hybrid RAG.
+- **What to Build**:
+  1. Retrain the unified **Byte-Level BPE tokenizer** (`vocab_size=32,000`) across balanced corpora from all domains (code, clinical notes, legal statutes, financial filings, cybersecurity advisories, STEM textbooks).
+  2. Upgrade [src/train.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/train.py) with `bfloat16` AMP, `torch.compile`, gradient checkpointing (`use_checkpointing=True`), packing of short sequences (eliminating padding waste), and DistributedDataParallel (DDP) support.
+  3. Pretrain a unified **GQA backbone** (`n_layers=12, d_model=768, n_heads=12, n_kv_heads=4, max_seq_length=2048`) so every downstream DoRA / MoE-LoRA / DPO adapter builds on strong base reasoning.
+
+#### Upgrade B: Speculative Decoding & INT8 KV-Cache Compression
+- **Current Gap**: Autoregressive `stream_generate()` in [src/model.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/model.py) decodes 1 token per forward pass with FP32/FP16 KV caches.
+- **What to Build**:
+  1. **Speculative Decoding**: Pair a lightweight 4-layer draft model with the 12-layer target backbone to propose $K=4\text{–}6$ draft tokens verified in a single parallel target forward pass ($2\times\text{–}3\times$ speedup on CPU/GPU with mathematically identical output distribution).
+  2. **INT8 KV-Cache Quantization**: Quantize cached $(K, V)$ tensors per-token in `MultiHeadAttention`, halving runtime memory for long 2048+ token sessions.
+
+---
+
+### Priority 2 — Adapter Composition, Serving & Continual Learning
+
+#### Upgrade C: Thread-Safe Multi-Tenant Adapter Serving & MoE-LoRA Hot-Swapping
+- **Current Gap**: `DomainManager` in [src/domain_manager.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/domain_manager.py) mutates global model weights when switching domains, and `_ensure_adapter_layers()` currently targets `LoRALinear`/`DoRALinear` rather than hot-swapping saved `MoELoRALinear` adapters (like `domains/cybersecurity/adapter.pt` trained with `--moe`).
+- **What to Build**:
+  1. Support loading/hot-swapping `moe_lora` adapters directly inside `DomainManager` (auto-detecting `experts_A` keys) and displaying per-expert routing telemetry in Diagnostics.
+  2. Implement **Request-Scoped / SGMV-Style Adapter Routing** (Punica pattern) so concurrent API requests for `medical`, `legal`, and `finance` run safely without global weight races.
+
+#### Upgrade D: TIES-Merging / DARE Adapter Fusion & Continual Learning Replay
+- **Current Gap**: `blend_lora_state_dicts()` in [src/lora.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/lora.py) uses linear averaging, which can suffer from parameter sign-interference when fusing 3+ adapters; incremental domain updates can also overwrite prior knowledge.
+- **What to Build**:
+  1. **TIES-Merging** (Trim low-magnitude deltas, Elect majority sign, Disjoint Merge) & **DARE** (random drop + rescale) for conflict-free multi-domain adapter composition.
+  2. **Replay Buffer in `train_domain.py`**: Mix 15–20% previously distilled samples during incremental fine-tuning to eliminate catastrophic forgetting when new documents are uploaded.
+
+---
+
+### Priority 3 — Retrieval, Agentic Verification & Conversation Memory
+
+#### Upgrade E: Dense Bi-Encoder Embeddings, Persistent Vector Index & Cross-Encoder Reranker
+- **Current Gap**: [src/rag_engine.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/rag_engine.py) uses BM25 + character n-gram TF-IDF rebuilt in memory on startup. Lexical/subword matching misses deep semantic paraphrases (e.g., *"myocardial infarction"* ↔ *"heart attack"*).
+- **What to Build**:
+  1. Integrate local dense bi-encoder embeddings (e.g. `bge-small-en-v1.5` / `all-MiniLM-L6-v2`) persisted in a **FAISS / HNSWlib** index (`domains/<id>/vector.index`) alongside BM25 in RRF.
+  2. Add a **Cross-Encoder Reranker** stage over the top-20 RRF candidates to select the top-3 highest-precision passages.
+  3. Add native **PDF table & layout parsing** (`pypdf` / `pdfplumber`) and **URL / Web Page Ingestion** (`POST /domains/{id}/ingest-url`).
+
+#### Upgrade F: Agentic Tool-Use & Deterministic Domain Verification
+- **Current Gap**: Inference generates single-pass responses without running domain-specific calculations or code checks.
+- **What to Build** (`src/agent_tools.py`):
+  - **Finance Sandbox**: Deterministic Python execution for DCF, WACC, Sharpe, and VaR calculations instead of approximate text math.
+  - **Medical Calculators & Interaction Checks**: Deterministic eGFR, anion gap, MAP, and contraindication lookups.
+  - **WebDev / Cybersecurity Verifiers**: AST syntax validation, JSON/YAML Sigma rule linting, and OWASP checklist verification before emitting the final response.
+
+#### Upgrade G: Multi-Turn Conversational Memory & Claim-Level Inline Citations
+- **Current Gap**: `/generate-text` and `/generate-stream` in [api/main.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/api/main.py) are stateless single-turn endpoints.
+- **What to Build**:
+  - Session-backed **Multi-Turn Conversation History** with automatic context-window summarization.
+  - **Inline Claim Citations (`[1]`, `[2]`)** linking generated paragraphs directly to specific chunks in `sources` inside the React Playground.
+
+---
+
+### Priority 4 — Production Guardrails, Edge Export & Flutter Client
+
+#### Upgrade H: Enterprise Safety Guardrails, PII/PHI Redaction & RBAC
+- **Current Gap**: Sensitive domains (Healthcare HIPAA, Legal privilege, Finance compliance) have no PII scrubbing, refusal thresholds, or endpoint access control.
+- **What to Build**:
+  1. **PII/PHI Redaction Middleware**: Automatically mask SSNs, emails, phone numbers, and MRNs before saving logs or training datasets.
+  2. **Groundedness / Confidence Gate**: Flag or refuse speculative answers when max RRF retrieval score falls below a configurable safety threshold in `medical` / `legal`.
+  3. **API Key / RBAC Auth & Audit Trail**: Protect `/train`, `/upload`, `/create`, and `/export` routes with role checks and immutable audit logs.
+
+#### Upgrade I: ONNX / GGUF Export & Flutter Mobile/Desktop App (`webdev_app/`)
+- **Current Gap**: [webdev_app/](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/webdev_app/README.md) is currently a starter Flutter scaffold not yet wired to the OmniDomain API or quantized bundles from [src/quantizer.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/quantizer.py).
+- **What to Build**:
+  1. **ONNX / GGUF Exporter**: Extend `src/quantizer.py` to export `torch.onnx` / GGUF weights compatible with `onnxruntime` and `llama.cpp` mobile runtimes.
+  2. **OmniDomain Flutter Client (`webdev_app/lib/`)**: Build mobile/desktop screens for Domain Switcher, Knowledge Card Viewer, SSE Streaming Chat, and offline INT4 bundle loading.
+
+---
+
+## 6. Recommended Execution Order
+
+| Phase | Target Upgrades | Effort | Impact |
+|---|---|---|---|
+| **Phase A (Quick High-Impact Wins)** | **Upgrade C** (MoE-LoRA hot-swap + thread-safe request routing), **Upgrade D** (TIES-Merging + replay buffer), **Upgrade G** (multi-turn chat + inline citations) | Low–Medium | Immediately upgrades multi-domain concurrency, merge quality, and UX |
+| **Phase B (Accuracy & Verification)** | **Upgrade E** (FAISS/HNSW dense vectors + Cross-Encoder + PDF/URL ingest), **Upgrade F** (deterministic domain calculators & code verifier), **Upgrade H** (PII redaction + confidence gate) | Medium | Dramatically improves factual accuracy, math reliability, and domain safety |
+| **Phase C (Scale & Edge Deployment)** | **Upgrade A** (32k Byte-BPE + 12-layer GQA pretraining), **Upgrade B** (Speculative decoding + INT8 KV cache), **Upgrade I** (ONNX/GGUF export + `webdev_app/` Flutter client) | High | Unlocks fluent base neural generation and true offline mobile/desktop AI |
+
+---
+
+## 7. Quick Reference: Commands Available Today
 
 ```bash
 # 1. Generate SFT, DPO, & RAG knowledge bases across all 6 domains
