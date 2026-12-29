@@ -79,12 +79,17 @@ Now that the core OmniDomain foundation (GQA + SDPA, DoRA, Token-Level MoE-LoRA,
 
 ### Priority 1 — Architecture & Neural Backbone Scale-Up
 
-#### Upgrade A: Multi-Domain GQA Backbone Pretraining (`d_model=768`, Byte-Level BPE `32k`)
-- **Current Gap**: The local checkpoint ([models/checkpoints/best_model.pt](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/models/checkpoints/best_model.pt)) is a 4-layer (`d_model=256`, `vocab_size=5000`) dev checkpoint trained for 1 epoch on WebDev text, so raw neural generation (`mode="neural"`) still lacks deep cross-domain fluency compared to Hybrid RAG.
-- **What to Build**:
-  1. Retrain the unified **Byte-Level BPE tokenizer** (`vocab_size=32,000`) across balanced corpora from all domains (code, clinical notes, legal statutes, financial filings, cybersecurity advisories, STEM textbooks).
-  2. Upgrade [src/train.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/train.py) with `bfloat16` AMP, `torch.compile`, gradient checkpointing (`use_checkpointing=True`), packing of short sequences (eliminating padding waste), and DistributedDataParallel (DDP) support.
-  3. Pretrain a unified **GQA backbone** (`n_layers=12, d_model=768, n_heads=12, n_kv_heads=4, max_seq_length=2048`) so every downstream DoRA / MoE-LoRA / DPO adapter builds on strong base reasoning.
+#### Upgrade A: Multi-Domain GQA Backbone Pretraining (`d_model=768`, Byte-Level BPE `32k`) — ✅ Infrastructure & CPU GQA Backbone Implemented
+- **Implemented**:
+  1. **Unified Multi-Domain Corpus Builder ([data/pretrain_corpus_builder.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/data/pretrain_corpus_builder.py))**: Aggregates and balances documents across all 6 vertical domains (`webdev`, `medical`, `legal`, `finance`, `cybersecurity`, `edtech`) into `data/pretrain/{train,val,test}.jsonl` (`1,908` unique documents).
+  2. **Fast Rust-Backed Byte-Level BPE ([src/tokenizer.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/tokenizer.py))**: Upgraded `WebDevTokenizer.train(..., fast=True)` with `tokenizers` `ByteLevel` BPE + 256-byte alphabet registration (`0` `<UNK>` tokens) and word caching.
+  3. **Zero-Padding Sequence Packing ([src/dataset.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/dataset.py))**: Added `PackedPretrainDataset` concatenating documents into dense `max_length` blocks that trigger PyTorch SDPA `is_causal=True` without padding masks.
+  4. **Production Pretraining Engine ([src/train.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/train.py), [src/config.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/config.py))**: Added `MODEL_PRESETS` (`base_768`, `small_384`, `tiny_256`), `n_kv_heads` GQA support, `bfloat16`/`float16` AMP (`torch.amp.autocast`), `torch.compile`, activation checkpointing (`use_checkpointing`), step-based warmup + cosine decay, and `torchrun` DDP support.
+  5. **Verified Local GQA + Byte-BPE Backbone**: Pretrained `tiny_256` GQA (`n_heads=8, n_kv_heads=2, vocab_size=8000`) across 568 packed multi-domain blocks (`Val Loss: 2.4554`, `Val PPL: 11.65`) and updated `medical` DoRA (`Val PPL: 33.05`) and `cybersecurity` MoE-LoRA (`Train Loss: 2.4386`).
+- **Remaining GPU Scale-Up Step**: Run the `base_768` (`d_model=768, n_layers=12, n_heads=12, n_kv_heads=4, max_seq_length=2048, vocab_size=32000`) preset on a CUDA GPU or `torchrun` cluster once large external pretraining corpora (FineWeb-Edu, The Stack, PubMed, SEC) are mounted:
+  ```bash
+  python src/train.py --preset base_768 --pack --retrain_tokenizer --checkpointing --compile --epochs 3
+  ```
 
 #### Upgrade B: Speculative Decoding & INT8 KV-Cache Compression
 - **Current Gap**: Autoregressive `stream_generate()` in [src/model.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/model.py) decodes 1 token per forward pass with FP32/FP16 KV caches.

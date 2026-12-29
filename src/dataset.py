@@ -5,11 +5,39 @@ Handles data loading, preprocessing, and batching
 
 import torch
 from torch.utils.data import Dataset, DataLoader
+from torch.utils.data.distributed import DistributedSampler
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
 import json
 import random
 from tqdm import tqdm
+
+
+def _read_texts_from_file(data_path: Path) -> List[str]:
+    """Load raw text records from .json, .jsonl, or .txt files."""
+    data_path = Path(data_path)
+    texts: List[str] = []
+    if data_path.suffix == ".jsonl":
+        with open(data_path, "r", encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    item = json.loads(line)
+                    txt = item.get("text", "")
+                    if txt:
+                        texts.append(txt)
+    elif data_path.suffix == ".json":
+        with open(data_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for item in data:
+            txt = item.get("text", "") if isinstance(item, dict) else str(item)
+            if txt:
+                texts.append(txt)
+    elif data_path.suffix == ".txt":
+        with open(data_path, "r", encoding="utf-8") as f:
+            txt = f.read()
+        if txt.strip():
+            texts.append(txt)
+    return texts
 
 
 class WebDevDataset(Dataset):
@@ -44,22 +72,13 @@ class WebDevDataset(Dataset):
         
         samples = []
         
-        if data_path.suffix == '.json':
-            with open(data_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-                
-            for item in tqdm(data, desc="Tokenizing"):
-                text = item.get('text', '')
-                if not text:
-                    continue
-                
-                # Encode text
+        if data_path.suffix in ('.json', '.jsonl'):
+            texts = _read_texts_from_file(data_path)
+            for text in tqdm(texts, desc="Tokenizing"):
                 token_ids = self.tokenizer.encode(text, add_special_tokens=True)
-                
-                # Create overlapping chunks
                 for i in range(0, len(token_ids), self.stride):
                     chunk = token_ids[i:i + self.max_length]
-                    if len(chunk) >= 50:  # Minimum chunk size
+                    if len(chunk) >= 50:
                         samples.append(chunk)
         
         elif data_path.suffix == '.txt':
@@ -123,9 +142,68 @@ class WebDevDataset(Dataset):
         }
 
 
+class PackedPretrainDataset(Dataset):
+    """
+    Zero-padding sequence packing dataset for efficient causal pretraining.
+    Concatenates tokenized multi-domain documents separated by <BOS>/<EOS> tokens
+    and slices exact max_length blocks so 100% of tokens contribute to loss and
+    PyTorch SDPA FlashAttention (`is_causal=True`) runs without padding masks.
+    """
+
+    def __init__(self, data_path: Path, tokenizer, max_length: int = 1024):
+        self.tokenizer = tokenizer
+        self.max_length = max_length
+        self.pad_id = tokenizer.special_token_ids.get("pad_token", 0)
+        self.blocks, self.total_real_tokens = self._pack_data(Path(data_path))
+
+    def _pack_data(self, data_path: Path) -> Tuple[List[List[int]], int]:
+        texts = _read_texts_from_file(data_path)
+        stream: List[int] = []
+        for text in tqdm(texts, desc=f"Packing {data_path.name}"):
+            ids = self.tokenizer.encode(text, add_special_tokens=True)
+            stream.extend(ids)
+
+        total_real = len(stream)
+        blocks: List[List[int]] = []
+        for i in range(0, len(stream), self.max_length):
+            blk = stream[i : i + self.max_length]
+            if len(blk) == self.max_length:
+                blocks.append(blk)
+            elif not blocks and len(blk) >= 16:
+                blocks.append(blk)
+
+        print(
+            f"Packed {len(texts)} docs ({total_real:,} tokens) -> "
+            f"{len(blocks)} dense blocks of length {self.max_length}"
+        )
+        return blocks, total_real
+
+    def __len__(self) -> int:
+        return len(self.blocks)
+
+    def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
+        ids = self.blocks[idx]
+        if len(ids) < self.max_length:
+            pad_len = self.max_length - len(ids)
+            attn = [1] * len(ids) + [0] * pad_len
+            ids = ids + [self.pad_id] * pad_len
+            is_fully_packed = False
+        else:
+            attn = [1] * self.max_length
+            is_fully_packed = True
+
+        return {
+            "input_ids": torch.tensor(ids, dtype=torch.long),
+            "attention_mask": torch.tensor(attn, dtype=torch.long),
+            "labels": torch.tensor(ids, dtype=torch.long),
+            "is_packed": torch.tensor(is_fully_packed, dtype=torch.bool),
+        }
+
+
 class WebDevDataModule:
     """
-    Data module for managing train/val/test datasets and dataloaders
+    Data module for managing train/val/test datasets and dataloaders.
+    Supports both overlapping chunking and zero-padding sequence packing.
     """
     
     def __init__(
@@ -136,39 +214,44 @@ class WebDevDataModule:
         tokenizer,
         batch_size: int = 32,
         max_length: int = 1024,
-        num_workers: int = 4,
+        num_workers: int = 0,
+        pack_sequences: bool = False,
+        distributed: bool = False,
     ):
-        self.train_path = train_path
-        self.val_path = val_path
-        self.test_path = test_path
+        self.train_path = Path(train_path)
+        self.val_path = Path(val_path)
+        self.test_path = Path(test_path) if test_path else None
         self.tokenizer = tokenizer
         self.batch_size = batch_size
         self.max_length = max_length
         self.num_workers = num_workers
+        self.pack_sequences = pack_sequences
+        self.distributed = distributed
         
-        # Datasets
         self.train_dataset = None
         self.val_dataset = None
         self.test_dataset = None
+        self.train_sampler = None
     
     def setup(self):
         """Setup datasets"""
         print("Setting up datasets...")
+        ds_cls = PackedPretrainDataset if self.pack_sequences else WebDevDataset
         
-        self.train_dataset = WebDevDataset(
+        self.train_dataset = ds_cls(
             self.train_path,
             self.tokenizer,
             self.max_length
         )
         
-        self.val_dataset = WebDevDataset(
+        self.val_dataset = ds_cls(
             self.val_path,
             self.tokenizer,
             self.max_length
         )
         
-        if self.test_path:
-            self.test_dataset = WebDevDataset(
+        if self.test_path and self.test_path.exists():
+            self.test_dataset = ds_cls(
                 self.test_path,
                 self.tokenizer,
                 self.max_length
@@ -176,12 +259,20 @@ class WebDevDataModule:
     
     def train_dataloader(self) -> DataLoader:
         """Get training dataloader"""
+        if self.distributed:
+            self.train_sampler = DistributedSampler(self.train_dataset, shuffle=True)
+            shuffle = False
+        else:
+            self.train_sampler = None
+            shuffle = True
+
         return DataLoader(
             self.train_dataset,
             batch_size=self.batch_size,
-            shuffle=True,
+            shuffle=shuffle,
+            sampler=self.train_sampler,
             num_workers=self.num_workers,
-            pin_memory=True,
+            pin_memory=torch.cuda.is_available(),
         )
     
     def val_dataloader(self) -> DataLoader:
@@ -191,10 +282,10 @@ class WebDevDataModule:
             batch_size=self.batch_size,
             shuffle=False,
             num_workers=self.num_workers,
-            pin_memory=True,
+            pin_memory=torch.cuda.is_available(),
         )
     
-    def test_dataloader(self) -> DataLoader:
+    def test_dataloader(self) -> Optional[DataLoader]:
         """Get test dataloader"""
         if self.test_dataset is None:
             return None
@@ -204,7 +295,7 @@ class WebDevDataModule:
             batch_size=self.batch_size,
             shuffle=False,
             num_workers=self.num_workers,
-            pin_memory=True,
+            pin_memory=torch.cuda.is_available(),
         )
 
 

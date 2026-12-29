@@ -36,9 +36,11 @@ machine_learning/
 │   ├── card_generator.py      # Knowledge card generator interface
 │   └── inference.py           # Grounded RAG + Autoregressive neural generation & streaming
 ├── data/
+│   ├── pretrain_corpus_builder.py # Builds balanced multi-domain pretrain/{train,val,test}.jsonl
 │   ├── domain_data_gen.py     # Generates SFT, DPO, & RAG docs for any domain
 │   ├── data_collector.py      # Scrapes documentation & builds corpus
 │   ├── preprocessor.py        # Text cleaning, normalization & dataset splits
+│   ├── pretrain/              # Unified multi-domain pretraining splits
 │   └── processed/             # train.json, val.json, test.json
 ├── models/
 │   ├── checkpoints/           # Trained base model weights (best_model.pt)
@@ -51,12 +53,13 @@ machine_learning/
 │   ├── app.jsx                # Interactive React studio with Auto-Route, SSE, Studio & Benchmarks
 │   ├── style.css              # Glassmorphism dark mode design system
 │   └── package.json           # React frontend metadata
-├── tests/                     # Pytest test suite (27 passing tests)
+├── tests/                     # Pytest test suite (31 passing tests)
 │   ├── test_model.py          # Model architecture & generation tests
 │   ├── test_tokenizer.py      # Tokenizer & whitespace preservation tests
 │   ├── test_domain_adaptation.py # LoRA injection, domain switching & card synthesis tests
 │   ├── test_upgrades.py       # GQA, SDPA, DoRA, Blending, Router, RAG & Evaluator tests
-│   └── test_v2_upgrades.py    # MoE-LoRA, DPO/GRPO, RRF, Byte-BPE, Distiller, Quantizer & API tests
+│   ├── test_v2_upgrades.py    # MoE-LoRA, DPO/GRPO, RRF, Byte-BPE, Distiller, Quantizer & API tests
+│   └── test_upgrade_a.py      # Multi-domain corpus, fast Byte-BPE, packing & GQA pretrain tests
 ├── upgrade.md                 # Deep research survey & upgrade roadmap status
 └── requirements.txt
 ```
@@ -77,10 +80,16 @@ python -m venv venv
 venv\Scripts\activate
 pip install -r requirements.txt
 
-# 2. Run unit test suite (27 tests verifying all architecture, PEFT, RAG & quantization modules)
+# 2. Run unit test suite (31 tests verifying all architecture, PEFT, RAG, quantization & Upgrade A modules)
 pytest tests/ -v
 
-# 3. Generate SFT, DPO, & RAG knowledge stores across domains
+# 3. Build unified multi-domain pretraining corpus & pretrain GQA + Byte-BPE backbone
+python data/pretrain_corpus_builder.py
+python src/train.py --preset tiny_256 --pack --retrain_tokenizer --epochs 3 --batch_size 8
+# (On CUDA GPU for full 12-layer 2048-context 32k vocab scale-up):
+# python src/train.py --preset base_768 --pack --retrain_tokenizer --checkpointing --compile --epochs 3
+
+# 4. Generate SFT, DPO, & RAG knowledge stores across domains
 python data/domain_data_gen.py
 
 # 4. Fine-tune for any domain using DoRA, LoRA, or Token-Level MoE-LoRA

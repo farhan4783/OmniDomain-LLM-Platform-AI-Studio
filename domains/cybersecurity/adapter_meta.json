@@ -5,13 +5,13 @@
   "alpha": 32.0,
   "num_experts": 4,
   "top_k": 2,
-  "epochs": 1,
+  "epochs": 2,
   "samples": 3,
-  "trainable_params": 335872,
-  "total_params": 6041856,
-  "trainable_pct": 5.5591,
-  "final_train_loss": 8.3404,
+  "trainable_params": 274432,
+  "total_params": 7123200,
+  "trainable_pct": 3.8527,
+  "final_train_loss": 2.4386,
   "final_val_loss": null,
   "val_perplexity": null,
-  "updated_at": "2026-12-24T17:37:40Z"
+  "updated_at": "2026-12-29T13:46:32Z"
 }

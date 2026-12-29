@@ -1,0 +1,15 @@
+{
+  "unique_documents": 1908,
+  "domains": {
+    "cybersecurity": 7,
+    "edtech": 6,
+    "finance": 8,
+    "legal": 8,
+    "medical": 20,
+    "webdev": 1859
+  },
+  "train_samples": 1762,
+  "val_samples": 191,
+  "test_samples": 93,
+  "output_dir": "C:\\Users\\Acer\\Desktop\\Dekstop\\Work\\ML\\machine_learning\\data\\pretrain"
+}

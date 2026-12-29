@@ -10,16 +10,17 @@ class ModelConfig:
     """Model architecture configuration"""
     
     # Model Architecture
-    vocab_size = 50000  # Will be updated after tokenizer training
+    vocab_size = 32000  # Unified Byte-Level BPE target vocabulary
     d_model = 768  # Embedding dimension
     n_layers = 12  # Number of transformer layers
     n_heads = 12  # Number of attention heads
     n_kv_heads = 4  # Grouped-Query Attention (GQA) KV heads (set equal to n_heads for MHA)
     d_ff = 3072  # Feed-forward dimension (4 * d_model)
-    max_seq_length = 1024  # Maximum sequence length
+    max_seq_length = 2048  # Maximum sequence length
     dropout = 0.1
     use_sdpa = True  # Use PyTorch Scaled Dot-Product Attention (FlashAttention backend)
-    use_checkpointing = False  # Activation checkpointing for long contexts (2048+)
+    use_checkpointing = True  # Activation checkpointing for long contexts (2048+)
+    byte_level_tokenizer = True  # Lossless UTF-8 Byte-Level BPE
     
     # Special tokens
     pad_token = "<PAD>"
@@ -57,8 +58,11 @@ class TrainingConfig:
     # Gradient accumulation
     gradient_accumulation_steps = 4
     
-    # Mixed precision training
+    # Mixed precision & acceleration
     use_amp = True  # Automatic Mixed Precision
+    amp_dtype = "bfloat16"  # "bfloat16" or "float16"
+    use_compile = False  # torch.compile() graph optimization
+    pack_sequences = True  # Zero-padding sequence packing for SDPA FlashAttention
     
     # Checkpointing
     save_every_n_steps = 1000
@@ -171,6 +175,51 @@ class SystemConfig:
     # Logging
     log_level = "INFO"
     log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+
+
+MODEL_PRESETS = {
+    "base_768": {
+        "vocab_size": 32000,
+        "d_model": 768,
+        "n_layers": 12,
+        "n_heads": 12,
+        "n_kv_heads": 4,
+        "d_ff": 3072,
+        "max_seq_length": 2048,
+        "use_sdpa": True,
+        "use_checkpointing": True,
+    },
+    "small_384": {
+        "vocab_size": 16000,
+        "d_model": 384,
+        "n_layers": 6,
+        "n_heads": 6,
+        "n_kv_heads": 2,
+        "d_ff": 1536,
+        "max_seq_length": 512,
+        "use_sdpa": True,
+        "use_checkpointing": False,
+    },
+    "tiny_256": {
+        "vocab_size": 8000,
+        "d_model": 256,
+        "n_layers": 4,
+        "n_heads": 8,
+        "n_kv_heads": 2,
+        "d_ff": 1024,
+        "max_seq_length": 512,
+        "use_sdpa": True,
+        "use_checkpointing": False,
+    },
+}
+
+
+def apply_model_preset(preset_name: str):
+    """Apply a named architecture preset to ModelConfig."""
+    if preset_name not in MODEL_PRESETS:
+        raise ValueError(f"Unknown preset '{preset_name}'. Choose from {list(MODEL_PRESETS.keys())}")
+    for k, v in MODEL_PRESETS[preset_name].items():
+        setattr(ModelConfig, k, v)
 
 
 # Create directories if they don't exist

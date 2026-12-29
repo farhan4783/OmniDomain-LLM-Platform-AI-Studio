@@ -68,6 +68,7 @@ class WebDevTokenizer:
         self.vocab: Dict[str, int] = {}
         self.inverse_vocab: Dict[int, str] = {}
         self.merges: Dict[Tuple[str, str], int] = {}
+        self._bpe_cache: Dict[str, List[str]] = {}
         
         # Token IDs for special tokens
         self.special_token_ids: Dict[str, int] = {}
@@ -132,19 +133,57 @@ class WebDevTokenizer:
         
         return text.strip()
     
-    def train(self, texts: List[str], verbose: bool = True):
+    def train(self, texts: List[str], verbose: bool = True, fast: bool = True):
         """
-        Train the tokenizer on a corpus of texts
-        
-        Args:
-            texts: List of training texts
-            verbose: Print training progress
+        Train the tokenizer on a corpus of texts.
+        Uses Rust-backed ByteLevel BPE (via `tokenizers`) when available for 32k+ scaling,
+        falling back cleanly to pure-Python BPE.
         """
         if verbose:
             print("Training tokenizer...")
-            print(f"Target vocabulary size: {self.vocab_size}")
-        
-        # Initialize vocabulary with special tokens
+            print(f"Target vocabulary size: {self.vocab_size} (byte_level={self.byte_level})")
+
+        self.vocab = {}
+        self.merges = {}
+        self.special_token_ids = {}
+        self._bpe_cache = {}
+
+        if fast and self.byte_level:
+            try:
+                from tokenizers import Tokenizer, models, trainers, pre_tokenizers
+
+                byte_alphabet = list(self.byte_encoder.values())
+                special_list = list(self.special_tokens.values())
+                rust_tok = Tokenizer(models.BPE())
+                rust_tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+                trainer = trainers.BpeTrainer(
+                    vocab_size=self.vocab_size,
+                    special_tokens=special_list,
+                    initial_alphabet=byte_alphabet,
+                    show_progress=verbose,
+                )
+                rust_tok.train_from_iterator(texts, trainer=trainer)
+                model_data = json.loads(rust_tok.to_str())["model"]
+
+                self.vocab = {k: int(v) for k, v in model_data["vocab"].items()}
+                self.special_token_ids = {
+                    name: self.vocab[tok] for name, tok in self.special_tokens.items()
+                }
+                self.merges = {
+                    (pair[0], pair[1]): idx for idx, pair in enumerate(model_data["merges"])
+                }
+                self.inverse_vocab = {idx: tok for tok, idx in self.vocab.items()}
+
+                if verbose:
+                    print(f"\nFast Byte-Level BPE training complete!")
+                    print(f"Final vocabulary size: {len(self.vocab)}")
+                    print(f"Number of merges: {len(self.merges)}")
+                return
+            except Exception as exc:
+                if verbose:
+                    print(f"Fast BPE notice ({exc}); falling back to pure-Python BPE.")
+
+        # Pure-Python fallback
         current_vocab_size = 0
         for token_name, token in self.special_tokens.items():
             self.vocab[token] = current_vocab_size
@@ -152,20 +191,17 @@ class WebDevTokenizer:
             current_vocab_size += 1
 
         if self.byte_level:
-            # Byte-Level BPE: pre-tokenize into chunks and map UTF-8 bytes
             word_freqs = Counter()
             for text in texts:
                 for chunk in self._pretoken_pattern.findall(text):
                     encoded_chunk = "".join(self.byte_encoder[b] for b in chunk.encode("utf-8"))
                     word_freqs[tuple(encoded_chunk)] += 1
 
-            # Register all 256 byte symbols upfront so zero <UNK> tokens occur
             for ch in self.byte_encoder.values():
                 if ch not in self.vocab:
                     self.vocab[ch] = current_vocab_size
                     current_vocab_size += 1
         else:
-            # Legacy word-level BPE
             word_freqs = Counter()
             for text in texts:
                 text = self._preprocess_text(text)
@@ -186,43 +222,35 @@ class WebDevTokenizer:
                     self.vocab[char] = current_vocab_size
                     current_vocab_size += 1
         
-        # Perform BPE merges
         merge_count = 0
         while current_vocab_size < self.vocab_size:
             pairs = self._get_stats(word_freqs)
-            
             if not pairs:
                 break
-            
-            # Get most frequent pair
             best_pair = max(pairs, key=pairs.get)
-            
-            # Merge the pair
             word_freqs = self._merge_pair(best_pair, word_freqs)
-            
-            # Add merged token to vocabulary
             merged_token = ''.join(best_pair)
             if merged_token not in self.vocab:
                 self.vocab[merged_token] = current_vocab_size
                 self.merges[best_pair] = merge_count
                 current_vocab_size += 1
                 merge_count += 1
-            
             if verbose and merge_count % 1000 == 0:
                 print(f"Merges: {merge_count}, Vocab size: {current_vocab_size}")
         
-        # Create inverse vocabulary
         self.inverse_vocab = {idx: token for token, idx in self.vocab.items()}
-        
         if verbose:
             print(f"\nTokenizer training complete!")
             print(f"Final vocabulary size: {len(self.vocab)}")
             print(f"Number of merges: {len(self.merges)}")
     
     def _tokenize_word(self, word: str) -> List[str]:
-        """Tokenize a single word or byte-chunk using BPE merges."""
+        """Tokenize a single word or byte-chunk using cached BPE merges."""
         if not word:
             return []
+        cached = self._bpe_cache.get(word)
+        if cached is not None:
+            return cached
         
         word_tuple = tuple(word) if self.byte_level else (tuple(word) + ('</w>',))
         
@@ -246,8 +274,11 @@ class WebDevTokenizer:
                     new_word.append(word_tuple[i])
                     i += 1
             word_tuple = tuple(new_word)
-        
-        return list(word_tuple)
+
+        result = list(word_tuple)
+        if len(self._bpe_cache) < 50000:
+            self._bpe_cache[word] = result
+        return result
     
     def encode(self, text: str, add_special_tokens: bool = True) -> List[int]:
         """Encode text to token IDs."""
