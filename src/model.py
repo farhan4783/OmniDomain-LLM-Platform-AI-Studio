@@ -8,7 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.checkpoint as checkpoint
 import math
-from typing import Optional, Tuple, List, Union, Iterator
+from typing import Optional, Tuple, List, Union, Iterator, overload, Literal
 
 from kv_cache import QuantizedKVCache, KVCacheEntry, kv_cache_seq_len
 
@@ -259,6 +259,28 @@ class WebDevLLM(nn.Module):
             return mask.unsqueeze(0).unsqueeze(0)  # (1, 1, seq_len, total_len)
         return None
     
+    @overload
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        kv_caches: Optional[List[KVCacheEntry]] = None,
+        start_pos: int = 0,
+        use_cache: Literal[False] = False,
+        quantize_kv: bool = False,
+    ) -> torch.Tensor: ...
+
+    @overload
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        kv_caches: Optional[List[KVCacheEntry]] = None,
+        start_pos: int = 0,
+        use_cache: Literal[True] = True,
+        quantize_kv: bool = False,
+    ) -> Tuple[torch.Tensor, List[KVCacheEntry]]: ...
+
     def forward(
         self,
         input_ids: torch.Tensor,

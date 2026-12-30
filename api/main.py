@@ -3,6 +3,7 @@ FastAPI Backend for Web Development LLM
 Provides REST API for model inference and card generation
 """
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
@@ -14,9 +15,10 @@ import json
 import torch
 
 import sys
-sys.path.append(str(Path(__file__).parent.parent / "src"))
+src_dir = str(Path(__file__).parent.parent / "src")
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
 
-from card_generator import CardGenerator
 from universal_card_generator import UniversalCardGenerator
 from domain_manager import get_domain_manager
 from rag_engine import get_rag_engine
@@ -25,7 +27,7 @@ from distiller import DomainDistiller
 from quantizer import export_portable_bundle
 from job_runner import get_job_manager
 from inference import InferenceEngine
-from config import DataConfig, InferenceConfig, ModelConfig
+from config import DataConfig, ModelConfig
 
 
 # Pydantic models for request/response
@@ -131,37 +133,21 @@ class ModelInfo(BaseModel):
     device: str
 
 
-# Initialize FastAPI app
-app = FastAPI(
-    title="Web Development LLM API",
-    description="API for generating web development knowledge cards and text",
-    version="1.0.0"
-)
-
-# Add CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Configure appropriately for production
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 # Global variables for model instances
 card_generator: Optional[UniversalCardGenerator] = None
 inference_engine: Optional[InferenceEngine] = None
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
-@app.on_event("startup")
-async def startup_event():
-    """Load models on startup with graceful AI engine fallback and domain manager"""
+@asynccontextmanager
+async def lifespan(app_instance: FastAPI):
+    """Load models on startup with graceful AI engine fallback and domain manager."""
     global card_generator, inference_engine
-    
+
     checkpoint_path = DataConfig.checkpoint_dir / "best_model.pt"
     neural_model = None
     tokenizer = None
-    
+
     if checkpoint_path.exists():
         try:
             print("Loading trained neural model checkpoint...")
@@ -171,11 +157,10 @@ async def startup_event():
             print(f"Neural model checkpoint loaded successfully on {device}")
         except Exception as e:
             print(f"Checkpoint load notice ({e}). Initializing high-performance AI engines.")
-            
+
     if inference_engine is None:
         inference_engine = InferenceEngine(device=device)
 
-    # Initialize Universal Multi-Domain Card Generator & Hybrid RAG Engine
     dm = get_domain_manager(model=neural_model, device=device)
     rag = get_rag_engine()
     card_generator = UniversalCardGenerator(
@@ -186,6 +171,25 @@ async def startup_event():
         rag_engine=rag,
     )
     print(f"OmniDomain Platform active on {device} with {len(dm.domains)} domains & {len(rag.indices)} RAG indices")
+    yield
+
+
+# Initialize FastAPI app
+app = FastAPI(
+    title="OmniDomain LLM API",
+    description="Multi-domain AI platform API for knowledge cards, RAG grounding, and neural generation",
+    version="2.0.0",
+    lifespan=lifespan,
+)
+
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Configure appropriately for production
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # Static Frontend mounting
@@ -436,6 +440,7 @@ async def generate_batch(request: GenerateBatchRequest):
     try:
         cards = card_generator.generate_batch(
             topics=request.topics,
+            domain_id=request.domain_id,
             card_type=request.card_type,
         )
         

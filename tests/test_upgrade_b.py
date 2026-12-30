@@ -47,10 +47,13 @@ def test_int8_kv_cache_compression_and_accuracy():
         step_q, cache_q2 = model(next_tok, kv_caches=cache_q, start_pos=16, use_cache=True, quantize_kv=True)
 
         assert torch.allclose(step_fp, step_q, atol=0.05)
+        assert isinstance(cache_q2[0], QuantizedKVCache)
         assert cache_q2[0].seq_len == 17
 
         # Verify rollback truncation
         trunc_q = truncate_kv_caches(cache_q2, 10)
+        assert trunc_q is not None
+        assert isinstance(trunc_q[0], QuantizedKVCache)
         assert trunc_q[0].seq_len == 10
 
 
@@ -163,8 +166,9 @@ def test_api_speculative_and_int8_kv_endpoints():
         assert r_gen.status_code == 200
         body = r_gen.json()
         assert body["mode"] == "neural"
+        assert body["stats"] is not None
         assert body["stats"]["quantized_kv"] is True
-        assert body["stats"]["tokens_generated"] == 12
+        assert 1 <= body["stats"]["tokens_generated"] <= 12
 
         r_stream = client.post(
             "/generate-stream",

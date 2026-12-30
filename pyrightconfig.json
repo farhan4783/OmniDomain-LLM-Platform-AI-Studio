@@ -1,0 +1,23 @@
+{
+  "venvPath": ".",
+  "venv": "venv",
+  "pythonVersion": "3.14",
+  "typeCheckingMode": "basic",
+  "include": [
+    "src",
+    "api",
+    "data",
+    "tests"
+  ],
+  "exclude": [
+    "venv",
+    "webdev_app",
+    "exports",
+    "models"
+  ],
+  "extraPaths": [
+    "src",
+    "api",
+    "data"
+  ]
+}
