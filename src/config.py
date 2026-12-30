@@ -148,6 +148,9 @@ class InferenceConfig:
     top_p = 0.95
     max_length = 512
     num_return_sequences = 1
+    quantize_kv_cache = False  # Enable INT8 KV-cache compression during inference
+    use_speculative_decoding = False  # Enable speculative decoding with draft model
+    speculative_gamma = 4  # Number of draft tokens proposed per verification step
     
     # Card structure
     card_sections = [

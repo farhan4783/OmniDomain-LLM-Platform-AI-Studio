@@ -91,11 +91,11 @@ Now that the core OmniDomain foundation (GQA + SDPA, DoRA, Token-Level MoE-LoRA,
   python src/train.py --preset base_768 --pack --retrain_tokenizer --checkpointing --compile --epochs 3
   ```
 
-#### Upgrade B: Speculative Decoding & INT8 KV-Cache Compression
-- **Current Gap**: Autoregressive `stream_generate()` in [src/model.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/model.py) decodes 1 token per forward pass with FP32/FP16 KV caches.
-- **What to Build**:
-  1. **Speculative Decoding**: Pair a lightweight 4-layer draft model with the 12-layer target backbone to propose $K=4\text{–}6$ draft tokens verified in a single parallel target forward pass ($2\times\text{–}3\times$ speedup on CPU/GPU with mathematically identical output distribution).
-  2. **INT8 KV-Cache Quantization**: Quantize cached $(K, V)$ tensors per-token in `MultiHeadAttention`, halving runtime memory for long 2048+ token sessions.
+#### Upgrade B: Speculative Decoding & INT8 KV-Cache Compression — ✅ Implemented
+- **Implemented**:
+  1. **INT8 KV-Cache Compression ([src/kv_cache.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/kv_cache.py), [src/model.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/model.py))**: Symmetric per-token per-head INT8 `QuantizedKVCache` with FP16 scales (`quantize_kv=True` in `forward()`, `stream_generate()`, `generate()`) and rollback `truncate_kv_caches()`.
+  2. **Lossless Speculative Decoding ([src/speculative.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/speculative.py))**: Implemented `SelfDraftModel` (layer-early-exit zero-checkpoint draft) and rejection-sampling `speculative_generate()` / `stream_speculative_generate()` with `SpeculativeStats` (acceptance rate, tok/s, target passes, KV bytes).
+  3. **API & Playground Integration ([src/inference.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/inference.py), [api/main.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/api/main.py), [frontend/app.jsx](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/frontend/app.jsx))**: Added `use_speculative`, `quantize_kv`, and `speculative_gamma` toggles and live telemetry badges to `/generate-text`, `/generate-stream`, and the React AI Playground.
 
 ---
 

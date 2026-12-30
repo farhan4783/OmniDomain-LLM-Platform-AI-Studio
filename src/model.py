@@ -10,6 +10,8 @@ import torch.utils.checkpoint as checkpoint
 import math
 from typing import Optional, Tuple, List, Union, Iterator
 
+from kv_cache import QuantizedKVCache, KVCacheEntry, kv_cache_seq_len
+
 
 class RMSNorm(nn.Module):
     def __init__(self, d_model: int, eps: float = 1e-6):
@@ -82,9 +84,10 @@ class MultiHeadAttention(nn.Module):
         x: torch.Tensor,
         freqs_cis: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
-        kv_cache: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+        kv_cache: Optional[KVCacheEntry] = None,
         is_causal: bool = False,
-    ) -> Tuple[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+        quantize_kv: bool = False,
+    ) -> Tuple[torch.Tensor, KVCacheEntry]:
         batch_size, seq_len, _ = x.shape
         
         Q = self.W_q(x).view(batch_size, seq_len, self.n_heads, self.d_k)
@@ -94,11 +97,16 @@ class MultiHeadAttention(nn.Module):
         Q, K = apply_rotary_emb(Q, K, freqs_cis)
         
         if kv_cache is not None:
-            K_cache, V_cache = kv_cache
-            K = torch.cat([K_cache, K], dim=1)
-            V = torch.cat([V_cache, V], dim=1)
-            
-        new_kv_cache = (K, V)
+            if isinstance(kv_cache, QuantizedKVCache):
+                new_kv_cache: KVCacheEntry = kv_cache.append(K, V)
+                K, V = new_kv_cache.to_float(dtype=Q.dtype)
+            else:
+                K_cache, V_cache = kv_cache
+                K = torch.cat([K_cache, K], dim=1)
+                V = torch.cat([V_cache, V], dim=1)
+                new_kv_cache = QuantizedKVCache.from_tensors(K, V) if quantize_kv else (K, V)
+        else:
+            new_kv_cache = QuantizedKVCache.from_tensors(K, V) if quantize_kv else (K, V)
         
         Q = Q.transpose(1, 2)  # (B, n_heads, S, d_k)
         K = K.transpose(1, 2)  # (B, n_kv_heads, T, d_k)
@@ -173,10 +181,13 @@ class TransformerBlock(nn.Module):
         x: torch.Tensor,
         freqs_cis: torch.Tensor,
         mask: Optional[torch.Tensor] = None,
-        kv_cache: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+        kv_cache: Optional[KVCacheEntry] = None,
         is_causal: bool = False,
-    ) -> Tuple[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
-        h, new_kv_cache = self.attention(self.ln1(x), freqs_cis, mask, kv_cache, is_causal=is_causal)
+        quantize_kv: bool = False,
+    ) -> Tuple[torch.Tensor, KVCacheEntry]:
+        h, new_kv_cache = self.attention(
+            self.ln1(x), freqs_cis, mask, kv_cache, is_causal=is_causal, quantize_kv=quantize_kv
+        )
         x = x + self.dropout(h)
         x = x + self.dropout(self.feed_forward(self.ln2(x)))
         return x, new_kv_cache
@@ -252,10 +263,11 @@ class WebDevLLM(nn.Module):
         self,
         input_ids: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
-        kv_caches: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None,
+        kv_caches: Optional[List[KVCacheEntry]] = None,
         start_pos: int = 0,
-        use_cache: bool = False
-    ) -> Union[torch.Tensor, Tuple[torch.Tensor, List[Tuple[torch.Tensor, torch.Tensor]]]]:
+        use_cache: bool = False,
+        quantize_kv: bool = False,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor, List[KVCacheEntry]]]:
         batch_size, seq_len = input_ids.shape
         device = input_ids.device
         
@@ -270,7 +282,7 @@ class WebDevLLM(nn.Module):
         else:
             freqs_cis = torch.view_as_complex(self.freqs_cis_real)[start_pos : start_pos + seq_len].to(device)
         
-        past_len = 0 if kv_caches is None else kv_caches[0][0].shape[1]
+        past_len = kv_cache_seq_len(kv_caches)
         use_sdpa_causal = (
             self.use_sdpa
             and hasattr(F, "scaled_dot_product_attention")
@@ -298,7 +310,9 @@ class WebDevLLM(nn.Module):
                     use_reentrant=False,
                 )
             else:
-                x, new_kv = block(x, freqs_cis, mask, kv, is_causal=use_sdpa_causal)
+                x, new_kv = block(
+                    x, freqs_cis, mask, kv, is_causal=use_sdpa_causal, quantize_kv=quantize_kv
+                )
             if use_cache:
                 new_kv_caches.append(new_kv)
                 
@@ -362,8 +376,9 @@ class WebDevLLM(nn.Module):
         top_p: float = 0.95,
         repetition_penalty: float = 1.1,
         eos_token_id: Optional[int] = None,
+        quantize_kv: bool = False,
     ) -> Iterator[torch.Tensor]:
-        """Yield newly generated tokens one step at a time using KV caching"""
+        """Yield newly generated tokens one step at a time using (optionally INT8) KV caching"""
         self.eval()
         generated = input_ids
         kv_caches = None
@@ -377,6 +392,7 @@ class WebDevLLM(nn.Module):
                     kv_caches=kv_caches,
                     start_pos=start_pos,
                     use_cache=True,
+                    quantize_kv=quantize_kv,
                 )
                 next_token = self._sample_next_token(
                     logits, generated, temperature, top_k, top_p, repetition_penalty
@@ -399,6 +415,7 @@ class WebDevLLM(nn.Module):
         top_p: float = 0.95,
         repetition_penalty: float = 1.1,
         eos_token_id: Optional[int] = None,
+        quantize_kv: bool = False,
     ) -> torch.Tensor:
         """Generate complete token sequence using stream_generate"""
         generated = input_ids
@@ -410,6 +427,7 @@ class WebDevLLM(nn.Module):
             top_p=top_p,
             repetition_penalty=repetition_penalty,
             eos_token_id=eos_token_id,
+            quantize_kv=quantize_kv,
         ):
             generated = torch.cat([generated, next_token], dim=1)
         return generated

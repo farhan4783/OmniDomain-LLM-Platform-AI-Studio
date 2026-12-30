@@ -17,6 +17,8 @@ machine_learning/
 │   └── edtech/                # STEM tutoring & conceptual lessons manifest, RAG docs & data
 ├── src/                       # Core ML & Adaptation source code
 │   ├── model.py               # Transformer (GQA, SDPA, Checkpointing, RoPE, SwiGLU, KV Cache, Streaming)
+│   ├── kv_cache.py            # INT8 KV-Cache compression & speculative rollback utilities
+│   ├── speculative.py         # Lossless Speculative Decoding (draft-verify + SelfDraftModel)
 │   ├── lora.py                # PEFT Engine: LoRA, DoRA & Multi-Adapter Weighted Blending
 │   ├── moe_lora.py            # Token-Level Mixture-of-LoRA-Experts Router + Load Balancing
 │   ├── domain_router.py       # Semantic Multi-Domain Query Router
@@ -53,13 +55,14 @@ machine_learning/
 │   ├── app.jsx                # Interactive React studio with Auto-Route, SSE, Studio & Benchmarks
 │   ├── style.css              # Glassmorphism dark mode design system
 │   └── package.json           # React frontend metadata
-├── tests/                     # Pytest test suite (31 passing tests)
+├── tests/                     # Pytest test suite (35 passing tests)
 │   ├── test_model.py          # Model architecture & generation tests
 │   ├── test_tokenizer.py      # Tokenizer & whitespace preservation tests
 │   ├── test_domain_adaptation.py # LoRA injection, domain switching & card synthesis tests
 │   ├── test_upgrades.py       # GQA, SDPA, DoRA, Blending, Router, RAG & Evaluator tests
 │   ├── test_v2_upgrades.py    # MoE-LoRA, DPO/GRPO, RRF, Byte-BPE, Distiller, Quantizer & API tests
-│   └── test_upgrade_a.py      # Multi-domain corpus, fast Byte-BPE, packing & GQA pretrain tests
+│   ├── test_upgrade_a.py      # Multi-domain corpus, fast Byte-BPE, packing & GQA pretrain tests
+│   └── test_upgrade_b.py      # Speculative Decoding & INT8 KV-Cache compression tests
 ├── upgrade.md                 # Deep research survey & upgrade roadmap status
 └── requirements.txt
 ```

@@ -102,6 +102,9 @@ class GenerateTextRequest(BaseModel):
     temperature: float = Field(0.8, description="Sampling temperature")
     top_k: int = Field(50, description="Top-k sampling")
     top_p: float = Field(0.95, description="Nucleus sampling")
+    quantize_kv: bool = Field(False, description="Use INT8 KV-cache compression")
+    use_speculative: bool = Field(False, description="Enable lossless Speculative Decoding")
+    speculative_gamma: int = Field(4, ge=1, le=8, description="Draft lookahead tokens")
 
 
 class GenerateTextResponse(BaseModel):
@@ -111,6 +114,7 @@ class GenerateTextResponse(BaseModel):
     detected_domains: Optional[Dict[str, float]] = None
     sources: Optional[List[Dict[str, Any]]] = None
     mode: Optional[str] = None
+    stats: Optional[Dict[str, Any]] = None
 
 
 class TopicInfo(BaseModel):
@@ -456,6 +460,9 @@ async def generate_text(request: GenerateTextRequest):
             top_k=request.top_k,
             top_p=request.top_p,
             mode=request.mode,
+            quantize_kv=request.quantize_kv,
+            use_speculative=request.use_speculative,
+            speculative_gamma=request.speculative_gamma,
         )
         return GenerateTextResponse(
             prompt=request.prompt,
@@ -464,6 +471,7 @@ async def generate_text(request: GenerateTextRequest):
             detected_domains=result.get("detected_domains"),
             sources=result.get("sources"),
             mode=result.get("mode"),
+            stats=result.get("stats"),
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -484,6 +492,9 @@ async def generate_stream(request: GenerateTextRequest):
             top_k=request.top_k,
             top_p=request.top_p,
             mode=request.mode,
+            quantize_kv=request.quantize_kv,
+            use_speculative=request.use_speculative,
+            speculative_gamma=request.speculative_gamma,
         ):
             yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
@@ -586,6 +597,8 @@ async def get_diagnostics_metrics():
             "n_kv_heads": getattr(m, "n_kv_heads", None),
             "use_sdpa": getattr(m, "use_sdpa", False),
             "d_model": getattr(m, "d_model", None),
+            "int8_kv_cache_supported": True,
+            "speculative_decoding_supported": True,
         }
     return {
         "architecture": model_arch,

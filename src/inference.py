@@ -12,6 +12,11 @@ from config import ModelConfig, InferenceConfig, DataConfig
 from ai_engine import WebDevAIEngine
 from domain_manager import get_domain_manager
 from rag_engine import get_rag_engine
+from speculative import (
+    SpeculativeStats,
+    speculative_generate,
+    stream_speculative_generate,
+)
 
 
 class InferenceEngine:
@@ -42,11 +47,16 @@ class InferenceEngine:
         top_p: float = 0.95,
         repetition_penalty: float = 1.1,
         use_neural: bool = True,
+        quantize_kv: bool = False,
+        use_speculative: bool = False,
+        speculative_gamma: int = 4,
+        draft_model=None,
         num_return_sequences: int = 1,
     ) -> List[str]:
         """
-        Generate text from a prompt using the neural model with KV cache,
-        with fallback to the domain AI engine if neural model is not loaded.
+        Generate text from a prompt using the neural model (with optional
+        Speculative Decoding and INT8 KV-Cache Compression), falling back
+        to the domain AI engine if the neural model is not loaded.
         """
         if self.model is not None and self.tokenizer is not None and use_neural:
             try:
@@ -57,15 +67,31 @@ class InferenceEngine:
                 ).unsqueeze(0)
                 
                 eos_id = self.tokenizer.special_token_ids.get('eos_token')
-                output_ids = self.model.generate(
-                    input_ids=input_ids,
-                    max_length=max_length,
-                    temperature=temperature,
-                    top_k=top_k,
-                    top_p=top_p,
-                    repetition_penalty=repetition_penalty,
-                    eos_token_id=eos_id
-                )
+                if use_speculative:
+                    output_ids, _ = speculative_generate(
+                        target_model=self.model,
+                        input_ids=input_ids,
+                        draft_model=draft_model,
+                        max_length=max_length,
+                        gamma=speculative_gamma,
+                        temperature=temperature,
+                        top_k=top_k,
+                        top_p=top_p,
+                        repetition_penalty=repetition_penalty,
+                        eos_token_id=eos_id,
+                        quantize_kv=quantize_kv,
+                    )
+                else:
+                    output_ids = self.model.generate(
+                        input_ids=input_ids,
+                        max_length=max_length,
+                        temperature=temperature,
+                        top_k=top_k,
+                        top_p=top_p,
+                        repetition_penalty=repetition_penalty,
+                        eos_token_id=eos_id,
+                        quantize_kv=quantize_kv,
+                    )
                 
                 generated_text = self.tokenizer.decode(output_ids[0].tolist(), skip_special_tokens=True)
                 return [generated_text]
@@ -92,11 +118,14 @@ class InferenceEngine:
         top_k: int = 50,
         top_p: float = 0.95,
         mode: str = "hybrid",
+        quantize_kv: bool = False,
+        use_speculative: bool = False,
+        speculative_gamma: int = 4,
     ) -> Dict[str, Any]:
         """
         Generate domain-routed, RAG-grounded responses.
-        mode='neural': strictly samples from the PyTorch neural transformer.
-        mode='hybrid': combines Semantic Domain Routing + Hybrid BM25 RAG + synthesis.
+        mode='neural': samples from the PyTorch transformer (with optional speculative decoding & INT8 KV cache).
+        mode='hybrid': combines Semantic Domain Routing + Hybrid RRF RAG + synthesis.
         """
         clean_prompt = prompt.strip()
         if domain_id == "auto" or domain_id is None:
@@ -122,20 +151,45 @@ class InferenceEngine:
         ]
 
         if mode == "neural" and self.model is not None and self.tokenizer is not None:
-            text = self.generate(
-                prompt=clean_prompt,
-                max_length=max_length,
-                temperature=temperature,
-                top_k=top_k,
-                top_p=top_p,
-                use_neural=True,
-            )[0]
+            stats_dict: Optional[Dict[str, Any]] = None
+            if use_speculative:
+                input_ids = torch.tensor(
+                    self.tokenizer.encode(clean_prompt, add_special_tokens=True),
+                    dtype=torch.long,
+                    device=self.device,
+                ).unsqueeze(0)
+                eos_id = self.tokenizer.special_token_ids.get("eos_token")
+                out_ids, spec_stats = speculative_generate(
+                    target_model=self.model,
+                    input_ids=input_ids,
+                    max_length=max_length,
+                    gamma=speculative_gamma,
+                    temperature=temperature,
+                    top_k=top_k,
+                    top_p=top_p,
+                    eos_token_id=eos_id,
+                    quantize_kv=quantize_kv,
+                )
+                text = self.tokenizer.decode(out_ids[0].tolist(), skip_special_tokens=True)
+                stats_dict = spec_stats.to_dict()
+            else:
+                text = self.generate(
+                    prompt=clean_prompt,
+                    max_length=max_length,
+                    temperature=temperature,
+                    top_k=top_k,
+                    top_p=top_p,
+                    use_neural=True,
+                    quantize_kv=quantize_kv,
+                )[0]
+                stats_dict = {"quantized_kv": quantize_kv, "speculative": False}
             return {
                 "generated_text": text,
                 "domain_id": primary_domain,
                 "detected_domains": detected_domains,
                 "sources": sources,
                 "mode": "neural",
+                "stats": stats_dict,
             }
 
         # Hybrid RAG + Domain Synthesis
@@ -181,27 +235,70 @@ class InferenceEngine:
         top_k: int = 50,
         top_p: float = 0.95,
         mode: str = "hybrid",
+        quantize_kv: bool = False,
+        use_speculative: bool = False,
+        speculative_gamma: int = 4,
     ) -> Iterator[Dict[str, Any]]:
         """Yield incremental streaming chunks for SSE endpoints."""
         if mode == "neural" and self.model is not None and self.tokenizer is not None:
+            if domain_id == "auto" or domain_id is None:
+                primary_domain, detected_domains = self.domain_manager.route_query(
+                    prompt.strip(), apply_blend=True
+                )
+            else:
+                primary_domain = domain_id
+                detected_domains = {domain_id: 1.0}
+
+            yield {
+                "type": "meta",
+                "domain_id": primary_domain,
+                "detected_domains": detected_domains,
+                "sources": [],
+            }
+
             input_ids = torch.tensor(
                 self.tokenizer.encode(prompt, add_special_tokens=True),
                 dtype=torch.long,
                 device=self.device,
             ).unsqueeze(0)
             eos_id = self.tokenizer.special_token_ids.get("eos_token")
-            for next_tok in self.model.stream_generate(
-                input_ids=input_ids,
-                max_length=max_length,
-                temperature=temperature,
-                top_k=top_k,
-                top_p=top_p,
-                eos_token_id=eos_id,
-            ):
-                tok_id = int(next_tok[0, 0].item())
-                token_str = self.tokenizer.decode([tok_id], skip_special_tokens=True)
-                if token_str:
-                    yield {"type": "token", "content": token_str + " "}
+
+            if use_speculative:
+                spec_stats = SpeculativeStats(quantized_kv=quantize_kv)
+                token_iter = stream_speculative_generate(
+                    target_model=self.model,
+                    input_ids=input_ids,
+                    max_length=max_length,
+                    gamma=speculative_gamma,
+                    temperature=temperature,
+                    top_k=top_k,
+                    top_p=top_p,
+                    eos_token_id=eos_id,
+                    quantize_kv=quantize_kv,
+                    stats_out=spec_stats,
+                )
+                for next_tok in token_iter:
+                    tok_id = int(next_tok[0, 0].item())
+                    token_str = self.tokenizer.decode([tok_id], skip_special_tokens=True)
+                    if token_str:
+                        yield {"type": "token", "content": token_str}
+                yield {"type": "stats", "stats": spec_stats.to_dict()}
+            else:
+                for next_tok in self.model.stream_generate(
+                    input_ids=input_ids,
+                    max_length=max_length,
+                    temperature=temperature,
+                    top_k=top_k,
+                    top_p=top_p,
+                    eos_token_id=eos_id,
+                    quantize_kv=quantize_kv,
+                ):
+                    tok_id = int(next_tok[0, 0].item())
+                    token_str = self.tokenizer.decode([tok_id], skip_special_tokens=True)
+                    if token_str:
+                        yield {"type": "token", "content": token_str}
+                yield {"type": "stats", "stats": {"quantized_kv": quantize_kv, "speculative": False}}
+
             yield {"type": "done"}
             return
 

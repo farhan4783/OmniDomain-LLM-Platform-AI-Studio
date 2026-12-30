@@ -666,9 +666,12 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
   const [temperature, setTemperature] = useState(0.7);
   const [mode, setMode] = useState('hybrid');
   const [useStreaming, setUseStreaming] = useState(true);
+  const [useSpeculative, setUseSpeculative] = useState(false);
+  const [quantizeKv, setQuantizeKv] = useState(false);
   const [loading, setLoading] = useState(false);
   const [generatedText, setGeneratedText] = useState('');
   const [routeMeta, setRouteMeta] = useState(null);
+  const [inferenceStats, setInferenceStats] = useState(null);
   const [error, setError] = useState(null);
 
   const presets = [
@@ -684,6 +687,7 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
     setError(null);
     setGeneratedText('');
     setRouteMeta(null);
+    setInferenceStats(null);
 
     try {
       if (useStreaming) {
@@ -698,6 +702,9 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
             temperature: parseFloat(temperature),
             top_k: 50,
             top_p: 0.95,
+            quantize_kv: quantizeKv,
+            use_speculative: useSpeculative,
+            speculative_gamma: 4,
           }),
         });
 
@@ -722,6 +729,8 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
               setRouteMeta(payload);
             } else if (payload.type === 'token') {
               setGeneratedText(prev => prev + payload.content);
+            } else if (payload.type === 'stats') {
+              setInferenceStats(payload.stats);
             }
           }
         }
@@ -737,6 +746,9 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
             temperature: parseFloat(temperature),
             top_k: 50,
             top_p: 0.95,
+            quantize_kv: quantizeKv,
+            use_speculative: useSpeculative,
+            speculative_gamma: 4,
           }),
         });
 
@@ -752,6 +764,7 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
           detected_domains: data.detected_domains,
           sources: data.sources,
         });
+        if (data.stats) setInferenceStats(data.stats);
       }
     } catch (err) {
       setError(err.message || "Failed to generate text.");
@@ -797,15 +810,18 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
             </select>
           </div>
 
-          <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <input
-              id="sseToggle"
-              type="checkbox"
-              checked={useStreaming}
-              onChange={(e) => setUseStreaming(e.target.checked)}
-            />
-            <label htmlFor="sseToggle" className="form-label" style={{ margin: 0, cursor: 'pointer' }}>
+          <div className="form-group" style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+              <input type="checkbox" checked={useStreaming} onChange={(e) => setUseStreaming(e.target.checked)} />
               Enable Real-Time SSE Token Streaming
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+              <input type="checkbox" checked={useSpeculative} onChange={(e) => setUseSpeculative(e.target.checked)} disabled={mode !== 'neural'} />
+              Speculative Decoding (Draft-Verify, Neural Mode)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+              <input type="checkbox" checked={quantizeKv} onChange={(e) => setQuantizeKv(e.target.checked)} disabled={mode !== 'neural'} />
+              INT8 KV-Cache Compression (Neural Mode)
             </label>
           </div>
 
@@ -878,6 +894,16 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
                   Routed: {dId.toUpperCase()} ({Math.round(weight * 100)}%)
                 </span>
               ))}
+              {inferenceStats && inferenceStats.acceptance_rate !== undefined && (
+                <span className="card-badge" style={{ background: 'rgba(16, 185, 129, 0.18)', color: '#6ee7b7', border: '1px solid rgba(16, 185, 129, 0.35)' }}>
+                  ⚡ Speculative: {Math.round(inferenceStats.acceptance_rate * 100)}% accept · {inferenceStats.tokens_per_sec} tok/s
+                </span>
+              )}
+              {inferenceStats && inferenceStats.quantized_kv && (
+                <span className="card-badge" style={{ background: 'rgba(56, 189, 248, 0.18)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.35)' }}>
+                  🗜️ INT8 KV Cache ({inferenceStats.kv_cache_bytes || 0} B)
+                </span>
+              )}
             </div>
           )}
 
