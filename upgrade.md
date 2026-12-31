@@ -108,11 +108,11 @@ Now that the core OmniDomain foundation (GQA + SDPA, DoRA, Token-Level MoE-LoRA,
   3. **Live MoE Expert Routing Telemetry**: Surfaced per-layer MoE expert token distribution (`moe_expert_usage`) across `InferenceEngine.generate_grounded()`, SSE `stream_generate()`, `/diagnostics/metrics`, and React Playground + Diagnostics views.
 - **Verification**: Verified in `tests/test_upgrade_c.py` covering heterogeneous MoE-LoRA/DoRA/base switching, concurrent multi-thread isolation vs single-thread outputs, SGMV batched multi-domain routing, and FastAPI telemetry endpoints.
 
-#### Upgrade D: TIES-Merging / DARE Adapter Fusion & Continual Learning Replay
-- **Current Gap**: `blend_lora_state_dicts()` in [src/lora.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/lora.py) uses linear averaging, which can suffer from parameter sign-interference when fusing 3+ adapters; incremental domain updates can also overwrite prior knowledge.
-- **What to Build**:
-  1. **TIES-Merging** (Trim low-magnitude deltas, Elect majority sign, Disjoint Merge) & **DARE** (random drop + rescale) for conflict-free multi-domain adapter composition.
-  2. **Replay Buffer in `train_domain.py`**: Mix 15–20% previously distilled samples during incremental fine-tuning to eliminate catastrophic forgetting when new documents are uploaded.
+#### Upgrade D: TIES-Merging / DARE Adapter Fusion & Continual Learning Replay — ✅ Implemented
+- **Implemented (`src/lora.py`, `src/replay_buffer.py`, `src/distiller.py`, `src/train_domain.py`, `src/domain_manager.py`, `api/main.py`, `frontend/app.jsx`)**:
+  1. **TIES-Merging & DARE Adapter Fusion**: Added `dare_drop_and_rescale()`, `trim_top_magnitude()`, `dare_ties_merge_tensors()`, and `ties_dare_merge_state_dicts()` in `src/lora.py` with truncated-SVD delta-space merging (supporting heterogeneous LoRA/DoRA ranks without basis interference) exposed via `blend_lora_state_dicts(..., method="ties" | "dare" | "dare_ties")`, `DomainManager.fuse_adapters()`, and `POST /domains/fuse`.
+  2. **Continual Learning Replay Buffer**: Created `ReplayBufferManager` in `src/replay_buffer.py` persisting deduplicated historical samples in `domains/<id>/replay_buffer.jsonl`, integrated auto-archiving into `DomainDistiller.distill_domain()`, and wired 15–20% replay mixing (`--replay_ratio 0.18`) plus incremental adapter resume into `src/train_domain.py` & `src/job_runner.py`.
+- **Verification**: Verified in `tests/test_upgrade_d.py` covering TIES sign-election math, DARE drop/rescale, mixed-rank SVD delta fusion, continual replay buffer persistence across incremental updates, `DomainManager.fuse_adapters()`, and `POST /domains/fuse`.
 
 ---
 

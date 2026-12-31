@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Dict, List, Any, Optional
 
 from rag_engine import chunk_text
+from replay_buffer import ReplayBufferManager
 
 
 class DomainDistiller:
@@ -79,12 +80,18 @@ class DomainDistiller:
 
         # Preserve existing records if not overwriting
         train_path = domain_dir / "train.jsonl"
-        if not overwrite and train_path.exists():
+        replay_mgr = ReplayBufferManager(self.domains_dir)
+        prior_sft: List[Dict[str, str]] = []
+        if train_path.exists():
             for line in train_path.read_text(encoding="utf-8").splitlines():
                 if line.strip():
                     obj = json.loads(line)
-                    seen_hashes.add(self._dedup_key(obj.get("instruction", "") + obj.get("output", "")))
-                    sft_records.append(obj)
+                    prior_sft.append(obj)
+                    if not overwrite:
+                        seen_hashes.add(self._dedup_key(obj.get("instruction", "") + obj.get("output", "")))
+                        sft_records.append(obj)
+            if prior_sft:
+                replay_mgr.add_samples(domain_id, prior_sft, source_tag=domain_id)
 
         dpo_path = domain_dir / "dpo.jsonl"
         if not overwrite and dpo_path.exists():
@@ -152,6 +159,8 @@ class DomainDistiller:
             for r in sft_records:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
+        replay_buffer_size = replay_mgr.add_samples(domain_id, sft_records, source_tag=domain_id)
+
         with open(dpo_path, "w", encoding="utf-8") as f:
             for r in dpo_records:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
@@ -166,6 +175,7 @@ class DomainDistiller:
             "source_docs": len(docs),
             "new_sft_added": new_sft,
             "total_sft": len(sft_records),
+            "replay_buffer_size": replay_buffer_size,
             "new_dpo_added": new_dpo,
             "total_dpo": len(dpo_records),
             "eval_cases": len(eval_records),

@@ -40,6 +40,8 @@ class TrainingJobManager:
         alpha: float = 32.0,
         num_experts: int = 4,
         top_k: int = 2,
+        replay_ratio: float = 0.18,
+        incremental: bool = True,
         on_complete=None,
     ) -> Dict[str, Any]:
         with self._lock:
@@ -95,6 +97,8 @@ class TrainingJobManager:
                         lora_rank=rank,
                         lora_alpha=alpha,
                         device=device,
+                        replay_ratio=replay_ratio,
+                        incremental=incremental,
                         progress_callback=_on_epoch,
                     )
                 with self._lock:

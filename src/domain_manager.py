@@ -293,6 +293,110 @@ class DomainManager:
 
         return norm_weights
 
+    def fuse_adapters(
+        self,
+        domain_weights: Dict[str, float],
+        method: str = "dare_ties",
+        density: float = 0.5,
+        drop_rate: float = 0.2,
+        save_as_domain: Optional[str] = None,
+        seed: Optional[int] = 42,
+    ) -> Dict[str, Any]:
+        """
+        Conflict-free adapter fusion using TIES-Merging / DARE (Upgrade D).
+        Merges constituent LoRA/DoRA adapters into a consolidated adapter, loads it into
+        the multi-tenant serving bank, and optionally persists it to domains/<save_as_domain>/adapter.pt.
+        """
+        valid_weights = {
+            k: float(v) for k, v in domain_weights.items() if k in self.domains and v > 0
+        }
+        if not valid_weights:
+            raise ValueError("No valid positive domain weights supplied for fusion.")
+
+        adapter_dicts: List[Dict[str, torch.Tensor]] = []
+        used_weights: List[float] = []
+        used_domains: Dict[str, float] = {}
+        metas: List[Dict[str, Any]] = []
+        skipped: List[str] = []
+
+        for d_id, w in valid_weights.items():
+            adapter_path = self.domains_dir / d_id / "adapter.pt"
+            if not adapter_path.exists():
+                skipped.append(d_id)
+                continue
+            state = torch.load(adapter_path, map_location=self.device)
+            if any("experts_A" in k for k in state.keys()):
+                skipped.append(f"{d_id} (moe_lora)")
+                continue
+            adapter_dicts.append(state)
+            used_weights.append(w)
+            used_domains[d_id] = w
+            metas.append(self.get_adapter_metadata(d_id))
+
+        if not adapter_dicts:
+            raise ValueError("No compatible LoRA/DoRA adapters found among requested domains.")
+
+        total_w = sum(used_weights)
+        norm_domains = {d: round(w / total_w, 4) for d, w in used_domains.items()}
+
+        fused_state = blend_lora_state_dicts(
+            adapter_dicts,
+            used_weights,
+            method=method,
+            density=density,
+            drop_rate=drop_rate,
+            seed=seed,
+        )
+
+        target_id = save_as_domain or "__fused__"
+        alpha = max(float(m.get("alpha") or 32.0) for m in metas)
+        uses_dora = any("lora_magnitude" in k for k in fused_state.keys())
+        fused_mode = "dora" if uses_dora else "lora"
+
+        saved_path = None
+        if save_as_domain:
+            out_dir = self.domains_dir / save_as_domain
+            out_dir.mkdir(parents=True, exist_ok=True)
+            saved_path = str(out_dir / "adapter.pt")
+            torch.save(fused_state, saved_path)
+            with open(out_dir / "adapter_meta.json", "w", encoding="utf-8") as f:
+                json.dump({
+                    "domain": save_as_domain,
+                    "mode": fused_mode,
+                    "fusion_method": method,
+                    "source_domains": norm_domains,
+                    "density": density,
+                    "drop_rate": drop_rate,
+                    "alpha": alpha,
+                }, f, indent=2)
+
+        with self._lock:
+            if self.model is not None:
+                load_adapter_into_multi_tenant_bank(
+                    self.model,
+                    target_id,
+                    fused_state,
+                    meta={"mode": fused_mode, "alpha": alpha},
+                )
+                self.lora_applied = True
+                self.loaded_adapters[target_id] = fused_mode
+            self.active_blend_weights = {target_id: 1.0}
+            if save_as_domain and save_as_domain in self.domains:
+                self.active_domain_id = save_as_domain
+            self.adapter_mode = fused_mode
+
+        return {
+            "method": method,
+            "density": density,
+            "drop_rate": drop_rate,
+            "source_domains": norm_domains,
+            "skipped_domains": skipped,
+            "target_adapter_id": target_id,
+            "adapter_mode": fused_mode,
+            "tensor_count": len(fused_state),
+            "saved_path": saved_path,
+        }
+
     def route_query(self, query: str, apply_blend: bool = False) -> Tuple[str, Dict[str, float]]:
         """Automatically route a query across domains and optionally blend adapters."""
         primary, weights = self.router.route(query)

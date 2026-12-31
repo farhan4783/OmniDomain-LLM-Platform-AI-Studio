@@ -19,7 +19,8 @@ machine_learning/
 │   ├── model.py               # Transformer (GQA, SDPA, Checkpointing, RoPE, SwiGLU, KV Cache, Streaming)
 │   ├── kv_cache.py            # INT8 KV-Cache compression & speculative rollback utilities
 │   ├── speculative.py         # Lossless Speculative Decoding (draft-verify + SelfDraftModel)
-│   ├── lora.py                # PEFT Engine: LoRA, DoRA & Multi-Adapter Weighted Blending
+│   ├── lora.py                # PEFT Engine: LoRA, DoRA, TIES-Merging & DARE Adapter Fusion
+│   ├── replay_buffer.py       # Continual Learning Replay Buffer for catastrophic-forgetting prevention
 │   ├── moe_lora.py            # Token-Level Mixture-of-LoRA-Experts Router + Load Balancing
 │   ├── adapter_serving.py     # Thread-safe Multi-Tenant Punica/SGMV Adapter Serving & MoE Hot-Swap
 │   ├── domain_router.py       # Semantic Multi-Domain Query Router
@@ -64,7 +65,8 @@ machine_learning/
 │   ├── test_v2_upgrades.py    # MoE-LoRA, DPO/GRPO, RRF, Byte-BPE, Distiller, Quantizer & API tests
 │   ├── test_upgrade_a.py      # Multi-domain corpus, fast Byte-BPE, packing & GQA pretrain tests
 │   ├── test_upgrade_b.py      # Speculative Decoding & INT8 KV-Cache compression tests
-│   └── test_upgrade_c.py      # Thread-safe multi-tenant adapter routing & MoE-LoRA hot-swap tests
+│   ├── test_upgrade_c.py      # Thread-safe multi-tenant adapter routing & MoE-LoRA hot-swap tests
+│   └── test_upgrade_d.py      # TIES-Merging, DARE adapter fusion & continual replay buffer tests
 ├── upgrade.md                 # Deep research survey & upgrade roadmap status
 └── requirements.txt
 ```
@@ -116,6 +118,7 @@ Navigate to **`http://localhost:8000`** to access the OmniDomain AI Studio!
 - `GET /domains` - List all registered vertical domains and adapter metadata
 - `POST /domains/select` - Hot-swap active domain and LoRA/DoRA adapter (`{"domain_id": "medical"}`)
 - `POST /domains/route` - Classify query across domains and return affinity weights
+- `POST /domains/fuse` - Conflict-free TIES-Merging / DARE adapter fusion
 - `POST /domains/create` - Dynamically register a new vertical domain manifest
 - `GET /domains/{domain_id}/knowledge`, `POST /domains/{domain_id}/knowledge`, & `POST /domains/{domain_id}/upload` - Inspect, add, or upload `.txt/.md/.docx/.json/.jsonl` RAG knowledge
 - `POST /domains/{domain_id}/distill` - Auto-distill SFT (`train.jsonl`), DPO (`dpo.jsonl`), and `eval.jsonl` datasets

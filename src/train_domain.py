@@ -14,7 +14,7 @@ import math
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Optional, List, Dict, Any
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader, random_split
@@ -27,8 +27,14 @@ if str(current_dir) not in sys.path:
 from model import WebDevLLM
 from tokenizer import WebDevTokenizer
 from config import ModelConfig, DataConfig
-from lora import apply_lora_to_model, get_lora_state_dict, print_trainable_parameters
+from lora import (
+    apply_lora_to_model,
+    get_lora_state_dict,
+    load_lora_state_dict,
+    print_trainable_parameters,
+)
 from moe_lora import apply_moe_lora_to_model, collect_moe_aux_loss, get_moe_state_dict
+from replay_buffer import ReplayBufferManager
 
 
 class DomainSFTDataset(Dataset):
@@ -37,10 +43,16 @@ class DomainSFTDataset(Dataset):
     Computes cross-entropy loss ONLY on assistant target tokens, not user prompt tokens.
     """
 
-    def __init__(self, data_path: Path, tokenizer: WebDevTokenizer, max_length: int = 512):
+    def __init__(
+        self,
+        data_path: Optional[Path] = None,
+        tokenizer: Optional[WebDevTokenizer] = None,
+        max_length: int = 512,
+        samples: Optional[List[Dict[str, Any]]] = None,
+    ):
         self.tokenizer = tokenizer
         self.max_length = max_length
-        self.samples = self._load_data(data_path)
+        self.samples = list(samples) if samples is not None else self._load_data(Path(data_path) if data_path else Path("."))
 
     def _load_data(self, data_path: Path):
         samples = []
@@ -150,8 +162,11 @@ def train_domain(
     target_modules: Optional[list] = None,
     device: str = "cpu",
     progress_callback=None,
+    replay_ratio: float = 0.18,
+    incremental: bool = True,
+    domains_root: Optional[Path] = None,
 ):
-    """Fine-tune the model for a designated domain using LoRA, DoRA, or Token-Level MoE-LoRA."""
+    """Fine-tune the model for a designated domain using LoRA, DoRA, or Token-Level MoE-LoRA with replay buffer."""
     mode_label = (
         "MoE-LoRA"
         if use_moe
@@ -159,10 +174,11 @@ def train_domain(
     )
     print(f"\n{'='*60}")
     print(f"🚀 Domain Fine-Tuning: [{domain.upper()}] | Mode: {mode_label}")
-    print(f"Device: {device} | Rank={lora_rank} | Alpha={lora_alpha} | Epochs={epochs}")
+    print(f"Device: {device} | Rank={lora_rank} | Alpha={lora_alpha} | Epochs={epochs} | Replay={replay_ratio:.0%}")
     print(f"{'='*60}\n")
 
-    domains_dir = Path(__file__).parent.parent / "domains" / domain
+    root_domains_dir = Path(domains_root) if domains_root else Path(__file__).parent.parent / "domains"
+    domains_dir = root_domains_dir / domain
     domains_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Load Tokenizer
@@ -224,7 +240,9 @@ def train_domain(
 
     model.to(device)
 
-    # 3. Apply MoE-LoRA / DoRA / LoRA
+    # 3. Apply MoE-LoRA / DoRA / LoRA (with optional incremental warm-start)
+    incremental_resumed = False
+    existing_adapter_path = domains_dir / "adapter.pt"
     if use_moe:
         targets = target_modules or ["W_q", "W_v"]
         apply_moe_lora_to_model(
@@ -235,6 +253,19 @@ def train_domain(
             rank=lora_rank,
             alpha=lora_alpha,
         )
+        if incremental and existing_adapter_path.exists():
+            try:
+                saved = torch.load(existing_adapter_path, map_location=device)
+                if any("experts_A" in k for k in saved.keys()):
+                    model_params = dict(model.named_parameters())
+                    loaded = 0
+                    for k, v in saved.items():
+                        if k in model_params and model_params[k].shape == v.shape:
+                            model_params[k].data.copy_(v.to(device))
+                            loaded += 1
+                    incremental_resumed = loaded > 0
+            except Exception as e:
+                print(f"Notice resuming MoE adapter: {e}")
         print_trainable_parameters(model)
         trainable_params = [p for p in model.parameters() if p.requires_grad]
         optimizer = torch.optim.AdamW(trainable_params, lr=learning_rate, weight_decay=0.01)
@@ -247,6 +278,16 @@ def train_domain(
             alpha=lora_alpha,
             use_dora=use_dora,
         )
+        if incremental and existing_adapter_path.exists():
+            try:
+                saved = torch.load(existing_adapter_path, map_location=device)
+                is_saved_dora = any("lora_magnitude" in k for k in saved.keys())
+                is_saved_moe = any("experts_A" in k for k in saved.keys())
+                if not is_saved_moe and is_saved_dora == use_dora:
+                    load_lora_state_dict(model, saved)
+                    incremental_resumed = True
+            except Exception as e:
+                print(f"Notice resuming LoRA/DoRA adapter: {e}")
         print_trainable_parameters(model)
         trainable_params = [p for p in model.parameters() if p.requires_grad]
         optimizer = torch.optim.AdamW(trainable_params, lr=learning_rate, weight_decay=0.01)
@@ -256,12 +297,26 @@ def train_domain(
     trainable_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total_count = sum(p.numel() for p in model.parameters())
 
-    # 4. Prepare Dataset & Optional Validation Split
+    # 4. Prepare Dataset, Mix Continual Learning Replay Buffer & Optional Validation Split
     if data_path is None:
         data_path = domains_dir / "train.jsonl"
 
-    full_dataset = DomainSFTDataset(
+    raw_dataset = DomainSFTDataset(
         Path(data_path), tokenizer=tokenizer, max_length=max_seq_length
+    )
+    replay_mgr = ReplayBufferManager(domains_dir=root_domains_dir)
+    mixed_samples, replay_stats = replay_mgr.build_continual_dataset(
+        domain_id=domain,
+        current_samples=raw_dataset.samples,
+        replay_ratio=replay_ratio,
+    )
+    if replay_stats["replay_samples_mixed"] > 0:
+        print(
+            f"🔁 Continual Replay Buffer: mixed {replay_stats['replay_samples_mixed']} historical/anchor samples "
+            f"({replay_stats['effective_replay_ratio']:.1%}) -> total {replay_stats['total_samples']} samples"
+        )
+    full_dataset = DomainSFTDataset(
+        tokenizer=tokenizer, max_length=max_seq_length, samples=mixed_samples
     )
 
     val_loader = None
@@ -363,6 +418,10 @@ def train_domain(
         "top_k": top_k if use_moe else None,
         "epochs": epochs,
         "samples": len(full_dataset),
+        "replay_ratio": replay_stats["effective_replay_ratio"],
+        "replay_samples_mixed": replay_stats["replay_samples_mixed"],
+        "replay_buffer_size": replay_stats["replay_buffer_size"],
+        "incremental_resumed": incremental_resumed,
         "trainable_params": trainable_count,
         "total_params": total_count,
         "trainable_pct": round(100.0 * trainable_count / max(total_count, 1), 4),
@@ -407,6 +466,9 @@ def main():
     parser.add_argument("--rank", type=int, default=16, help="LoRA/DoRA/MoE rank")
     parser.add_argument("--alpha", type=float, default=32.0, help="Scaling alpha")
     parser.add_argument("--grad_accum", type=int, default=1, help="Gradient accumulation steps")
+    parser.add_argument("--replay_ratio", type=float, default=0.18, help="Continual replay mix ratio (0.15-0.20 recommended)")
+    parser.add_argument("--no_replay", action="store_true", help="Disable continual replay buffer mixing")
+    parser.add_argument("--no_incremental", action="store_true", help="Start adapter fresh instead of resuming existing adapter.pt")
 
     args = parser.parse_args()
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -426,6 +488,8 @@ def main():
         lora_alpha=args.alpha,
         grad_accum=args.grad_accum,
         device=device,
+        replay_ratio=0.0 if args.no_replay else args.replay_ratio,
+        incremental=not args.no_incremental,
     )
 
 

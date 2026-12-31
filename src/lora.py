@@ -8,7 +8,7 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 
 class LoRALinear(nn.Module):
@@ -185,18 +185,223 @@ def load_lora_state_dict(model: nn.Module, lora_state_dict: Dict[str, torch.Tens
             print(f"Warning: Adapter parameter '{name}' not found in target model.")
 
 
+def dare_drop_and_rescale(
+    tensor: torch.Tensor,
+    drop_rate: float = 0.0,
+    generator: Optional[torch.Generator] = None,
+) -> torch.Tensor:
+    """DARE (Drop And REscale): randomly drops parameters with p=drop_rate and rescales survivors by 1/(1-p)."""
+    t = tensor.float()
+    if drop_rate <= 0.0 or t.numel() == 0:
+        return t
+    p = min(max(float(drop_rate), 0.0), 0.95)
+    keep_mask = (torch.rand(t.shape, generator=generator, device=t.device) >= p).float()
+    return (t * keep_mask) / (1.0 - p)
+
+
+def trim_top_magnitude(tensor: torch.Tensor, density: float = 0.5) -> torch.Tensor:
+    """TIES Trim step: retain only the top-density fraction of entries by absolute magnitude."""
+    t = tensor.float()
+    if density >= 1.0 or t.numel() == 0:
+        return t
+    if density <= 0.0:
+        return torch.zeros_like(t)
+    k = max(1, min(t.numel(), math.ceil(float(density) * t.numel())))
+    topk_vals = torch.topk(t.abs().reshape(-1), k, sorted=True).values
+    threshold = topk_vals[-1]
+    return torch.where(t.abs() >= threshold, t, torch.zeros_like(t))
+
+
+def dare_ties_merge_tensors(
+    tensors: List[torch.Tensor],
+    weights: Optional[List[float]] = None,
+    density: float = 0.5,
+    drop_rate: float = 0.0,
+    seed: Optional[int] = 42,
+) -> torch.Tensor:
+    """
+    Merge aligned parameter delta tensors using DARE + TIES-Merging:
+    1. DARE: stochastic drop & rescale to reduce redundant parameter overlap
+    2. Trim: keep top-k largest-magnitude deltas per task
+    3. Elect Sign: compute majority sign weighted by trimmed magnitudes
+    4. Disjoint Merge: average only values agreeing with the elected sign
+    """
+    if not tensors:
+        raise ValueError("tensors must not be empty")
+    if weights is None:
+        norm_weights = [1.0 / len(tensors)] * len(tensors)
+    else:
+        total_w = sum(max(w, 0.0) for w in weights)
+        norm_weights = (
+            [max(w, 0.0) / total_w for w in weights]
+            if total_w > 0
+            else [1.0 / len(tensors)] * len(tensors)
+        )
+
+    processed: List[torch.Tensor] = []
+    for idx, t in enumerate(tensors):
+        gen = None
+        if seed is not None:
+            gen = torch.Generator(device=t.device).manual_seed(int(seed) + idx * 101)
+        t_dare = dare_drop_and_rescale(t, drop_rate=drop_rate, generator=gen)
+        t_trim = trim_top_magnitude(t_dare, density=density)
+        processed.append(t_trim)
+
+    weighted_mass = torch.zeros_like(processed[0], dtype=torch.float32)
+    for t_p, w in zip(processed, norm_weights):
+        weighted_mass = weighted_mass + t_p * w
+    elected_sign = torch.sign(weighted_mass)
+
+    numerator = torch.zeros_like(processed[0], dtype=torch.float32)
+    denom = torch.zeros_like(processed[0], dtype=torch.float32)
+    for t_p, w in zip(processed, norm_weights):
+        if w <= 0:
+            continue
+        agree_mask = (t_p != 0) & (torch.sign(t_p) == elected_sign)
+        numerator = numerator + torch.where(agree_mask, t_p * w, torch.zeros_like(t_p))
+        denom = denom + agree_mask.float() * w
+
+    return torch.where(denom > 0, numerator / denom.clamp(min=1e-8), torch.zeros_like(numerator))
+
+
+def _factorize_delta_svd(delta: torch.Tensor, target_rank: int) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Factorize a merged (in_features, out_features) LoRA delta back into (lora_A, lora_B)."""
+    in_dim, out_dim = delta.shape
+    u, s, vh = torch.linalg.svd(delta.float(), full_matrices=False)
+    usable = min(target_rank, s.numel())
+    root_s = torch.sqrt(s[:usable].clamp(min=0.0))
+    a = u[:, :usable] * root_s.unsqueeze(0)
+    b = root_s.unsqueeze(1) * vh[:usable, :]
+    if usable < target_rank:
+        a = F.pad(a, (0, target_rank - usable))
+        b = F.pad(b, (0, 0, 0, target_rank - usable))
+    return a.contiguous(), b.contiguous()
+
+
+def ties_dare_merge_state_dicts(
+    adapter_dicts: List[Dict[str, torch.Tensor]],
+    weights: Optional[List[float]] = None,
+    density: float = 0.5,
+    drop_rate: float = 0.2,
+    seed: Optional[int] = 42,
+    svd_delta: bool = True,
+) -> Dict[str, torch.Tensor]:
+    """
+    Conflict-free fusion of multiple LoRA/DoRA adapters using TIES-Merging + DARE.
+    When svd_delta=True (default), reconstructs each adapter's low-rank delta (A @ B),
+    applies DARE + TIES sign election in delta space (supporting mixed ranks cleanly),
+    and re-factorizes back into compact (lora_A, lora_B) via truncated SVD.
+    """
+    if not adapter_dicts:
+        return {}
+    if weights is None:
+        weights = [1.0 / len(adapter_dicts)] * len(adapter_dicts)
+    if len(adapter_dicts) != len(weights):
+        raise ValueError("adapter_dicts and weights must have the same length.")
+
+    total_w = sum(max(w, 0.0) for w in weights)
+    norm_weights = (
+        [max(w, 0.0) / total_w for w in weights]
+        if total_w > 0
+        else [1.0 / len(adapter_dicts)] * len(adapter_dicts)
+    )
+
+    merged: Dict[str, torch.Tensor] = {}
+    all_keys = sorted({k for d in adapter_dicts for k in d.keys()})
+    handled_keys = set()
+
+    # Handle paired (lora_A, lora_B) layers in SVD delta space when enabled
+    if svd_delta:
+        prefixes = sorted({k[:-len(".lora_A")] for k in all_keys if k.endswith(".lora_A")})
+        for p_idx, prefix in enumerate(prefixes):
+            k_a = f"{prefix}.lora_A"
+            k_b = f"{prefix}.lora_B"
+            pair_deltas: List[torch.Tensor] = []
+            pair_weights: List[float] = []
+            max_rank = 0
+            for d, w in zip(adapter_dicts, norm_weights):
+                if k_a in d and k_b in d and w > 0:
+                    a_t = d[k_a].float()
+                    b_t = d[k_b].float()
+                    max_rank = max(max_rank, a_t.shape[1])
+                    pair_deltas.append(a_t @ b_t)
+                    pair_weights.append(w)
+            if pair_deltas and max_rank > 0:
+                layer_seed = None if seed is None else int(seed) + p_idx * 17
+                merged_delta = dare_ties_merge_tensors(
+                    pair_deltas,
+                    weights=pair_weights,
+                    density=density,
+                    drop_rate=drop_rate,
+                    seed=layer_seed,
+                )
+                merged[k_a], merged[k_b] = _factorize_delta_svd(merged_delta, max_rank)
+                handled_keys.add(k_a)
+                handled_keys.add(k_b)
+
+    # Handle remaining keys (e.g. lora_magnitude or direct parameter merging when svd_delta=False)
+    for k_idx, key in enumerate(all_keys):
+        if key in handled_keys:
+            continue
+        active_tensors = []
+        active_weights = []
+        for d, w in zip(adapter_dicts, norm_weights):
+            if key in d and w > 0:
+                active_tensors.append(d[key].float())
+                active_weights.append(w)
+        if not active_tensors:
+            continue
+        if "lora_magnitude" in key:
+            w_sum = sum(active_weights)
+            acc = sum(t * (w / w_sum) for t, w in zip(active_tensors, active_weights))
+            merged[key] = acc
+        else:
+            key_seed = None if seed is None else int(seed) + k_idx * 31
+            merged[key] = dare_ties_merge_tensors(
+                active_tensors,
+                weights=active_weights,
+                density=density,
+                drop_rate=drop_rate,
+                seed=key_seed,
+            )
+
+    return merged
+
+
 def blend_lora_state_dicts(
     adapter_dicts: List[Dict[str, torch.Tensor]],
     weights: List[float],
+    method: str = "linear",
+    density: float = 0.5,
+    drop_rate: float = 0.2,
+    seed: Optional[int] = 42,
+    svd_delta: bool = True,
 ) -> Dict[str, torch.Tensor]:
     """
-    LoRA-Hub style linear composition of multiple domain adapters.
-    Blends lora_A, lora_B, and optional lora_magnitude tensors by normalized weights.
+    Multi-domain adapter composition supporting:
+    - 'linear': standard LoRA-Hub weighted average
+    - 'ties': TIES-Merging (Trim + Elect Sign + Disjoint Merge)
+    - 'dare': DARE (random drop & rescale + merge)
+    - 'dare_ties': combined DARE + TIES-Merging for conflict-free multi-adapter fusion
     """
     if not adapter_dicts:
         return {}
     if len(adapter_dicts) != len(weights):
         raise ValueError("adapter_dicts and weights must have the same length.")
+
+    m = (method or "linear").lower()
+    if m == "ties":
+        return ties_dare_merge_state_dicts(
+            adapter_dicts, weights, density=density, drop_rate=0.0, seed=seed, svd_delta=svd_delta
+        )
+    if m == "dare":
+        return ties_dare_merge_state_dicts(
+            adapter_dicts, weights, density=1.0, drop_rate=drop_rate, seed=seed, svd_delta=svd_delta
+        )
+    if m == "dare_ties":
+        return ties_dare_merge_state_dicts(
+            adapter_dicts, weights, density=density, drop_rate=drop_rate, seed=seed, svd_delta=svd_delta
+        )
 
     total_w = sum(max(w, 0.0) for w in weights)
     if total_w <= 0:

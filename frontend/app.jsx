@@ -973,6 +973,10 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
   const [trainMode, setTrainMode] = useState('dora');
   const [trainEpochs, setTrainEpochs] = useState(2);
   const [trainRank, setTrainRank] = useState(16);
+  const [replayRatio, setReplayRatio] = useState(0.18);
+  const [fuseMethod, setFuseMethod] = useState('dare_ties');
+  const [fuseDensity, setFuseDensity] = useState(0.5);
+  const [fuseDropRate, setFuseDropRate] = useState(0.2);
   const [jobStatus, setJobStatus] = useState(null);
   const [statusMsg, setStatusMsg] = useState('');
 
@@ -1087,12 +1091,43 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
           epochs: parseInt(trainEpochs),
           batch_size: 2,
           rank: parseInt(trainRank),
+          replay_ratio: parseFloat(replayRatio),
+          incremental: true,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Training launch failed');
       setJobStatus(data);
-      setStatusMsg(`Started ${trainMode.toUpperCase()} training job for [${trainDomain}]!`);
+      setStatusMsg(`Started ${trainMode.toUpperCase()} continual job (${Math.round(replayRatio * 100)}% replay) for [${trainDomain}]!`);
+    } catch (err) {
+      setStatusMsg(`Error: ${err.message}`);
+    }
+  };
+
+  const handleFuseAdapters = async () => {
+    setStatusMsg('');
+    try {
+      const candidates = domains.filter(d => d.has_adapter && d.adapter_mode !== 'moe_lora').slice(0, 2);
+      const weights = {};
+      if (candidates.length > 0) {
+        candidates.forEach(d => { weights[d.id] = 1.0; });
+      } else {
+        weights[trainDomain] = 1.0;
+      }
+      const res = await fetch(`${API_BASE}/domains/fuse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domain_weights: weights,
+          method: fuseMethod,
+          density: parseFloat(fuseDensity),
+          drop_rate: parseFloat(fuseDropRate),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Adapter fusion failed');
+      const f = data.fusion;
+      setStatusMsg(`Fused [${Object.keys(f.source_domains).join(' + ')}] via ${f.method.toUpperCase()} into active adapter "${f.target_adapter_id}"!`);
     } catch (err) {
       setStatusMsg(`Error: ${err.message}`);
     }
@@ -1206,14 +1241,27 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
             <label className="form-label">Adapter Rank ({trainRank})</label>
             <input type="range" min="4" max="32" step="4" value={trainRank} onChange={e => setTrainRank(e.target.value)} className="form-range" />
           </div>
+          <div className="form-group" style={{ margin: 0 }}>
+            <label className="form-label">Continual Replay Mix ({Math.round(replayRatio * 100)}%)</label>
+            <input type="range" min="0" max="0.35" step="0.02" value={replayRatio} onChange={e => setReplayRatio(e.target.value)} className="form-range" />
+          </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '1rem' }}>
           <button type="button" className="btn-secondary" onClick={handleDistill}>
             <span>🧪</span> 1. Auto-Distill SFT & DPO Data
           </button>
           <button type="button" className="btn-primary" style={{ width: 'auto', padding: '0.7rem 1.5rem' }} onClick={handleStartTraining} disabled={jobStatus?.status === 'running'}>
             {jobStatus?.status === 'running' ? 'Training Running...' : `⚡ 2. Start ${trainMode.toUpperCase()} Training`}
+          </button>
+          <select className="form-select" style={{ width: '165px' }} value={fuseMethod} onChange={e => setFuseMethod(e.target.value)}>
+            <option value="dare_ties">DARE + TIES</option>
+            <option value="ties">TIES-Merging</option>
+            <option value="dare">DARE Drop/Rescale</option>
+            <option value="linear">Linear Blend</option>
+          </select>
+          <button type="button" className="btn-secondary" onClick={handleFuseAdapters}>
+            <span>🧬</span> Fuse Adapters ({Math.round(fuseDensity * 100)}% density)
           </button>
         </div>
 

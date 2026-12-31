@@ -84,6 +84,16 @@ class TrainDomainRequest(BaseModel):
     alpha: float = Field(32.0)
     num_experts: int = Field(4, ge=2, le=8)
     top_k: int = Field(2, ge=1, le=4)
+    replay_ratio: float = Field(0.18, ge=0.0, le=0.5, description="Continual learning replay mix ratio")
+    incremental: bool = Field(True, description="Resume existing compatible adapter during incremental training")
+
+
+class FuseAdaptersRequest(BaseModel):
+    domain_weights: Dict[str, float] = Field(..., description="Map of domain_id -> positive fusion weight")
+    method: str = Field("dare_ties", description="linear, ties, dare, or dare_ties")
+    density: float = Field(0.5, gt=0.0, le=1.0, description="TIES top-magnitude density fraction")
+    drop_rate: float = Field(0.2, ge=0.0, lt=0.95, description="DARE random drop probability")
+    save_as_domain: Optional[str] = Field(None, description="Optional target domain ID to save fused adapter to")
 
 
 class ExportBundleRequest(BaseModel):
@@ -293,6 +303,25 @@ async def route_domain_query(request: RouteQueryRequest):
     return {"primary_domain": primary, "domain_weights": weights}
 
 
+@app.post("/domains/fuse")
+async def fuse_domain_adapters(request: FuseAdaptersRequest):
+    """Conflict-free TIES-Merging / DARE fusion of multiple domain adapters."""
+    dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
+    try:
+        report = dm.fuse_adapters(
+            domain_weights=request.domain_weights,
+            method=request.method,
+            density=request.density,
+            drop_rate=request.drop_rate,
+            save_as_domain=request.save_as_domain,
+        )
+        return {"status": "fused", "fusion": report}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/domains/create")
 async def create_domain(request: CreateDomainRequest):
     """Dynamically create and register a new vertical domain."""
@@ -376,6 +405,8 @@ async def start_domain_training(domain_id: str, request: TrainDomainRequest):
         alpha=request.alpha,
         num_experts=request.num_experts,
         top_k=request.top_k,
+        replay_ratio=request.replay_ratio,
+        incremental=request.incremental,
         on_complete=lambda d: (dm.discover_domains(), dm.preload_adapter(d, force=True)),
     )
     return job
@@ -673,6 +704,8 @@ async def get_diagnostics_metrics():
             "speculative_decoding_supported": True,
             "multi_tenant_adapters_loaded": len(dm.loaded_adapters),
             "moe_lora_hotswap_supported": True,
+            "ties_dare_fusion_supported": True,
+            "continual_replay_supported": True,
         }
     return {
         "architecture": model_arch,
