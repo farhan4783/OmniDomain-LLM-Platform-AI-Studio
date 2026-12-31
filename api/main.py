@@ -96,6 +96,15 @@ class GenerateBatchRequest(BaseModel):
     card_type: str = Field("concept", description="Type of cards to generate")
 
 
+class BatchInferItem(BaseModel):
+    prompt: str = Field(..., description="Prompt text")
+    domain_id: str = Field("webdev", description="Domain adapter to route this batch item to")
+
+
+class MultiTenantBatchInferRequest(BaseModel):
+    items: List[BatchInferItem] = Field(..., min_length=1, max_length=16)
+
+
 class GenerateTextRequest(BaseModel):
     prompt: str = Field(..., description="Text prompt")
     domain_id: Optional[str] = Field("auto", description="Domain identifier or 'auto'")
@@ -162,6 +171,8 @@ async def lifespan(app_instance: FastAPI):
         inference_engine = InferenceEngine(device=device)
 
     dm = get_domain_manager(model=neural_model, device=device)
+    if neural_model is not None:
+        dm.preload_all_adapters()
     rag = get_rag_engine()
     card_generator = UniversalCardGenerator(
         model=neural_model,
@@ -365,7 +376,7 @@ async def start_domain_training(domain_id: str, request: TrainDomainRequest):
         alpha=request.alpha,
         num_experts=request.num_experts,
         top_k=request.top_k,
-        on_complete=lambda d: dm.discover_domains(),
+        on_complete=lambda d: (dm.discover_domains(), dm.preload_adapter(d, force=True)),
     )
     return job
 
@@ -417,14 +428,26 @@ async def generate_card(request: GenerateCardRequest):
         raise HTTPException(status_code=503, detail="Model not loaded")
     
     try:
-        card = card_generator.generate_card(
-            topic=request.topic,
-            domain_id=request.domain_id,
-            card_type=request.card_type,
-            max_length=request.max_length,
-            temperature=request.temperature,
-        )
-        
+        dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
+        target_domain = request.domain_id
+        if target_domain and target_domain != "auto":
+            with dm.request_adapter_context({target_domain: 1.0}):
+                card = card_generator.generate_card(
+                    topic=request.topic,
+                    domain_id=request.domain_id,
+                    card_type=request.card_type,
+                    max_length=request.max_length,
+                    temperature=request.temperature,
+                )
+        else:
+            card = card_generator.generate_card(
+                topic=request.topic,
+                domain_id=request.domain_id,
+                card_type=request.card_type,
+                max_length=request.max_length,
+                temperature=request.temperature,
+            )
+
         return GenerateCardResponse(**card)
     
     except Exception as e:
@@ -504,6 +527,50 @@ async def generate_stream(request: GenerateTextRequest):
             yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.post("/domains/batch-infer")
+async def multi_tenant_batch_infer(request: MultiTenantBatchInferRequest):
+    """
+    SGMV / Punica-style batched multi-tenant forward pass:
+    routes heterogeneous domain adapters per sample inside a single shared batch.
+    """
+    if inference_engine is None or inference_engine.model is None or inference_engine.tokenizer is None:
+        raise HTTPException(status_code=503, detail="Base neural model not loaded")
+
+    dm = get_domain_manager(model=inference_engine.model, device=device)
+    tok = inference_engine.tokenizer
+    pad_id = tok.special_token_ids.get("pad_token", 0)
+    encoded = [tok.encode(item.prompt, add_special_tokens=True) or [pad_id] for item in request.items]
+    max_len = max(len(seq) for seq in encoded)
+    batch_ids = [seq + [pad_id] * (max_len - len(seq)) for seq in encoded]
+    last_positions = [len(seq) - 1 for seq in encoded]
+
+    input_tensor = torch.tensor(batch_ids, dtype=torch.long, device=device)
+    domain_ids = [item.domain_id for item in request.items]
+
+    with torch.no_grad():
+        with dm.request_adapter_context(batch_domain_ids=domain_ids) as ctx:
+            out = inference_engine.model(input_tensor, use_cache=False)
+            logits = out[0] if isinstance(out, tuple) else out
+
+    results = []
+    for idx, item in enumerate(request.items):
+        pos = last_positions[idx]
+        next_tok_id = int(torch.argmax(logits[idx, pos]).item())
+        next_tok_text = tok.decode([next_tok_id], skip_special_tokens=False)
+        results.append({
+            "domain_id": item.domain_id,
+            "adapter_mode": dm.loaded_adapters.get(item.domain_id, "base"),
+            "next_token_id": next_tok_id,
+            "next_token_text": next_tok_text,
+        })
+
+    return {
+        "batch_size": len(results),
+        "results": results,
+        "telemetry": ctx.telemetry,
+    }
 
 
 @app.get("/topics")
@@ -604,6 +671,8 @@ async def get_diagnostics_metrics():
             "d_model": getattr(m, "d_model", None),
             "int8_kv_cache_supported": True,
             "speculative_decoding_supported": True,
+            "multi_tenant_adapters_loaded": len(dm.loaded_adapters),
+            "moe_lora_hotswap_supported": True,
         }
     return {
         "architecture": model_arch,
@@ -611,6 +680,7 @@ async def get_diagnostics_metrics():
         "domains_count": len(dm.domains),
         "rag_indexed_docs": {k: len(idx.docs) for k, idx in rag.indices.items()},
         "domains": dm.list_domains(),
+        "multi_tenant_serving": dm.get_serving_status(),
     }
 
 

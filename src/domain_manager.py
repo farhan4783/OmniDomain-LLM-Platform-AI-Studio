@@ -6,11 +6,18 @@ multi-domain dynamic adapter blending, and semantic routing.
 
 import json
 import re
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
 import torch
 
 from lora import apply_lora_to_model, load_lora_state_dict, blend_lora_state_dicts
+from adapter_serving import (
+    install_multi_tenant_adapters,
+    load_adapter_into_multi_tenant_bank,
+    adapter_context,
+)
 from domain_router import DomainRouter
 
 
@@ -27,8 +34,13 @@ class DomainManager:
         self.lora_applied = False
         self.adapter_mode: Optional[str] = None
         self.router = DomainRouter()
+        self._lock = threading.RLock()
+        self.loaded_adapters: Dict[str, str] = {}
+        self.last_telemetry: Dict[str, Any] = {}
 
         self.discover_domains()
+        if self.model is not None:
+            self.preload_all_adapters()
 
     def discover_domains(self):
         """Scan domains directory and register all domain configurations."""
@@ -102,44 +114,165 @@ class DomainManager:
             })
         return result
 
+    def attach_model(self, model, device: Optional[str] = None):
+        """Attach a neural backbone and preload available domain adapters into memory."""
+        with self._lock:
+            model_changed = self.model is not model
+            self.model = model
+            if device is not None:
+                self.device = device
+            if model is not None and model_changed:
+                self.lora_applied = False
+                self.loaded_adapters.clear()
+                self.preload_all_adapters()
+
     def _ensure_adapter_layers(self, adapter_weights: Dict[str, torch.Tensor]):
-        """Apply LoRA or DoRA wrapper layers matching the adapter weights."""
-        if self.model is None or self.lora_applied:
+        """Install idempotent multi-tenant adapter wrappers covering LoRA, DoRA, and MoE-LoRA."""
+        if self.model is None:
             return
-        uses_dora = any("lora_magnitude" in k for k in adapter_weights.keys())
-        apply_lora_to_model(self.model, use_dora=uses_dora)
+        install_multi_tenant_adapters(self.model)
         self.lora_applied = True
-        self.adapter_mode = "dora" if uses_dora else "lora"
+        uses_moe = any("experts_A" in k for k in adapter_weights.keys())
+        uses_dora = any("lora_magnitude" in k for k in adapter_weights.keys())
+        self.adapter_mode = "moe_lora" if uses_moe else ("dora" if uses_dora else "lora")
+
+    def preload_adapter(self, domain_id: str, force: bool = False) -> Optional[str]:
+        """Load a domain's LoRA/DoRA/MoE-LoRA adapter into the multi-tenant bank without mutating base weights."""
+        if self.model is None or domain_id not in self.domains:
+            return None
+
+        with self._lock:
+            install_multi_tenant_adapters(self.model)
+            self.lora_applied = True
+
+            if not force and domain_id in self.loaded_adapters:
+                return self.loaded_adapters[domain_id]
+
+            adapter_path = self.domains_dir / domain_id / "adapter.pt"
+            if not adapter_path.exists():
+                self.loaded_adapters.pop(domain_id, None)
+                return None
+
+            try:
+                adapter_weights = torch.load(adapter_path, map_location=self.device)
+                meta = self.get_adapter_metadata(domain_id)
+                mode = load_adapter_into_multi_tenant_bank(
+                    self.model, domain_id, adapter_weights, meta=meta
+                )
+                self.loaded_adapters[domain_id] = mode
+                return mode
+            except Exception as e:
+                print(f"Notice: Failed to preload adapter for {domain_id}: {e}")
+                return None
+
+    def preload_all_adapters(self, force: bool = False) -> Dict[str, str]:
+        """Preload every trained domain adapter into the multi-tenant serving bank."""
+        if self.model is None:
+            return {}
+        with self._lock:
+            install_multi_tenant_adapters(self.model)
+            self.lora_applied = True
+            for domain_id in list(self.domains.keys()):
+                self.preload_adapter(domain_id, force=force)
+            return dict(self.loaded_adapters)
+
+    def _prepare_domains_locked(self, domain_ids: List[str]):
+        """Ensure multi-tenant wrappers exist and requested domain adapters are loaded."""
+        if self.model is None:
+            return
+        with self._lock:
+            if not self.lora_applied:
+                install_multi_tenant_adapters(self.model)
+                self.lora_applied = True
+            for d_id in domain_ids:
+                if d_id in self.domains and d_id not in self.loaded_adapters:
+                    self.preload_adapter(d_id)
+
+    @contextmanager
+    def request_adapter_context(
+        self,
+        domain_weights: Optional[Dict[str, float]] = None,
+        batch_domain_ids: Optional[List[str]] = None,
+    ):
+        """
+        Thread-safe request-scoped context manager (Punica/SGMV pattern).
+        Activates requested domain adapter(s) or per-sample batch routing without mutating global weights.
+        """
+        weights = (
+            dict(self.active_blend_weights)
+            if (domain_weights is None and batch_domain_ids is None)
+            else dict(domain_weights or {})
+        )
+        requested_ids = list(batch_domain_ids) if batch_domain_ids is not None else list(weights.keys())
+        self._prepare_domains_locked(requested_ids)
+        with adapter_context(domain_weights=weights, batch_domain_ids=batch_domain_ids) as ctx:
+            try:
+                yield ctx
+            finally:
+                if ctx.telemetry:
+                    with self._lock:
+                        self.last_telemetry = dict(ctx.telemetry)
+
+    def prepare_stream_context(
+        self, domain_weights: Optional[Dict[str, float]] = None
+    ):
+        """Prepare an isolated AdapterRequestContext for generator-based token streaming."""
+        from adapter_serving import AdapterRequestContext
+
+        weights = dict(self.active_blend_weights) if domain_weights is None else dict(domain_weights)
+        self._prepare_domains_locked(list(weights.keys()))
+        return AdapterRequestContext(domain_weights=weights)
+
+    @contextmanager
+    def step_stream_context(self, ctx):
+        """Bind a streaming AdapterRequestContext for a single token generation step."""
+        from adapter_serving import activate_existing_context
+
+        with activate_existing_context(ctx):
+            yield ctx
+        if ctx.telemetry:
+            with self._lock:
+                self.last_telemetry = dict(ctx.telemetry)
+
+    def get_serving_status(self) -> Dict[str, Any]:
+        """Return multi-tenant adapter serving status and latest MoE expert routing telemetry."""
+        with self._lock:
+            return {
+                "multi_tenant_enabled": self.lora_applied,
+                "moe_lora_hotswap_supported": True,
+                "active_domain": self.active_domain_id,
+                "active_blend_weights": dict(self.active_blend_weights),
+                "loaded_adapters": dict(self.loaded_adapters),
+                "last_telemetry": dict(self.last_telemetry),
+            }
 
     def set_active_domain(self, domain_id: str) -> bool:
         """
-        Switch active domain. If a trained adapter exists for the domain,
-        hot-swaps the LoRA/DoRA adapter weights.
+        Switch active domain and hot-swap/preload its LoRA, DoRA, or MoE-LoRA adapter
+        into the thread-safe multi-tenant bank without mutating base weights.
         """
         if domain_id not in self.domains:
             print(f"Domain '{domain_id}' not found.")
             return False
 
-        self.active_domain_id = domain_id
-        self.active_blend_weights = {domain_id: 1.0}
-        print(f"Active domain switched to: {domain_id}")
+        with self._lock:
+            self.active_domain_id = domain_id
+            self.active_blend_weights = {domain_id: 1.0}
+            print(f"Active domain switched to: {domain_id}")
 
-        adapter_path = self.domains_dir / domain_id / "adapter.pt"
-        if self.model is not None and adapter_path.exists():
-            try:
-                adapter_weights = torch.load(adapter_path, map_location=self.device)
-                self._ensure_adapter_layers(adapter_weights)
-                load_lora_state_dict(self.model, adapter_weights)
-                print(f"Loaded specialized {self.adapter_mode or 'LoRA'} adapter for {domain_id}")
-            except Exception as e:
-                print(f"Notice: Failed to load adapter for {domain_id}: {e}")
+            if self.model is not None:
+                mode = self.preload_adapter(domain_id)
+                self.adapter_mode = mode
+                if mode:
+                    print(f"Loaded specialized {mode} adapter for {domain_id}")
 
         return True
 
     def blend_domains(self, domain_weights: Dict[str, float]) -> Dict[str, float]:
         """
         LoRA-Hub style dynamic multi-domain adapter composition.
-        Normalizes weights and merges available adapters into the model in memory.
+        Normalizes weights and ensures constituent adapters (LoRA/DoRA/MoE-LoRA) are preloaded
+        for thread-safe request-scoped composition.
         """
         valid_weights = {
             k: v for k, v in domain_weights.items() if k in self.domains and v > 0
@@ -149,25 +282,14 @@ class DomainManager:
 
         total = sum(valid_weights.values())
         norm_weights = {k: round(v / total, 4) for k, v in valid_weights.items()}
-        self.active_blend_weights = norm_weights
-        self.active_domain_id = max(norm_weights.items(), key=lambda x: x[1])[0]
+        with self._lock:
+            self.active_blend_weights = norm_weights
+            self.active_domain_id = max(norm_weights.items(), key=lambda x: x[1])[0]
 
-        if self.model is not None:
-            loaded_dicts = []
-            loaded_weights = []
-            for d_id, w in norm_weights.items():
-                adapter_path = self.domains_dir / d_id / "adapter.pt"
-                if adapter_path.exists():
-                    try:
-                        loaded_dicts.append(torch.load(adapter_path, map_location=self.device))
-                        loaded_weights.append(w)
-                    except Exception as e:
-                        print(f"Notice: skipping adapter {d_id} during blend: {e}")
-
-            if loaded_dicts:
-                blended = blend_lora_state_dicts(loaded_dicts, loaded_weights)
-                self._ensure_adapter_layers(blended)
-                load_lora_state_dict(self.model, blended)
+            if self.model is not None:
+                for d_id in norm_weights.keys():
+                    self.preload_adapter(d_id)
+                self.adapter_mode = self.loaded_adapters.get(self.active_domain_id)
 
         return norm_weights
 
@@ -241,7 +363,6 @@ def get_domain_manager(model=None, device="cpu") -> DomainManager:
     global _domain_manager
     if _domain_manager is None:
         _domain_manager = DomainManager(model=model, device=device)
-    elif model is not None and _domain_manager.model is None:
-        _domain_manager.model = model
-        _domain_manager.device = device
+    elif model is not None and _domain_manager.model is not model:
+        _domain_manager.attach_model(model, device=device)
     return _domain_manager

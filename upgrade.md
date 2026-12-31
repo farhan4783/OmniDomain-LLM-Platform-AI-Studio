@@ -101,11 +101,12 @@ Now that the core OmniDomain foundation (GQA + SDPA, DoRA, Token-Level MoE-LoRA,
 
 ### Priority 2 — Adapter Composition, Serving & Continual Learning
 
-#### Upgrade C: Thread-Safe Multi-Tenant Adapter Serving & MoE-LoRA Hot-Swapping
-- **Current Gap**: `DomainManager` in [src/domain_manager.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/domain_manager.py) mutates global model weights when switching domains, and `_ensure_adapter_layers()` currently targets `LoRALinear`/`DoRALinear` rather than hot-swapping saved `MoELoRALinear` adapters (like `domains/cybersecurity/adapter.pt` trained with `--moe`).
-- **What to Build**:
-  1. Support loading/hot-swapping `moe_lora` adapters directly inside `DomainManager` (auto-detecting `experts_A` keys) and displaying per-expert routing telemetry in Diagnostics.
-  2. Implement **Request-Scoped / SGMV-Style Adapter Routing** (Punica pattern) so concurrent API requests for `medical`, `legal`, and `finance` run safely without global weight races.
+#### Upgrade C: Thread-Safe Multi-Tenant Adapter Serving & MoE-LoRA Hot-Swapping — ✅ Implemented
+- **Implemented (`src/adapter_serving.py`, `src/domain_manager.py`, `src/inference.py`, `api/main.py`, `frontend/app.jsx`)**:
+  1. **Universal Adapter Hot-Swapping (`LoRA` / `DoRA` / `MoE-LoRA`)**: Added `MultiTenantAdapterLinear` and `load_adapter_into_multi_tenant_bank()` auto-detecting `experts_A`, `lora_magnitude`, and standard LoRA weights so `DomainManager` can preload and hot-swap heterogeneous adapters (`medical` DoRA, `cybersecurity` MoE-LoRA, unadapted base) without mutating shared base weights or locking the model to one adapter format.
+  2. **Request-Scoped & SGMV-Style (Punica) Multi-Tenant Routing**: Added `contextvars`-isolated `adapter_context` / `DomainManager.request_adapter_context` plus per-sample `batch_domain_ids` routing and `POST /domains/batch-infer`, ensuring concurrent requests and heterogeneous batches execute safely without global weight races.
+  3. **Live MoE Expert Routing Telemetry**: Surfaced per-layer MoE expert token distribution (`moe_expert_usage`) across `InferenceEngine.generate_grounded()`, SSE `stream_generate()`, `/diagnostics/metrics`, and React Playground + Diagnostics views.
+- **Verification**: Verified in `tests/test_upgrade_c.py` covering heterogeneous MoE-LoRA/DoRA/base switching, concurrent multi-thread isolation vs single-thread outputs, SGMV batched multi-domain routing, and FastAPI telemetry endpoints.
 
 #### Upgrade D: TIES-Merging / DARE Adapter Fusion & Continual Learning Replay
 - **Current Gap**: `blend_lora_state_dicts()` in [src/lora.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/lora.py) uses linear averaging, which can suffer from parameter sign-interference when fusing 3+ adapters; incremental domain updates can also overwrite prior knowledge.

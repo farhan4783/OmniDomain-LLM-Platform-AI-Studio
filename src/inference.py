@@ -152,37 +152,40 @@ class InferenceEngine:
 
         if mode == "neural" and self.model is not None and self.tokenizer is not None:
             stats_dict: Optional[Dict[str, Any]] = None
-            if use_speculative:
-                input_ids = torch.tensor(
-                    self.tokenizer.encode(clean_prompt, add_special_tokens=True),
-                    dtype=torch.long,
-                    device=self.device,
-                ).unsqueeze(0)
-                eos_id = self.tokenizer.special_token_ids.get("eos_token")
-                out_ids, spec_stats = speculative_generate(
-                    target_model=self.model,
-                    input_ids=input_ids,
-                    max_length=max_length,
-                    gamma=speculative_gamma,
-                    temperature=temperature,
-                    top_k=top_k,
-                    top_p=top_p,
-                    eos_token_id=eos_id,
-                    quantize_kv=quantize_kv,
-                )
-                text = self.tokenizer.decode(out_ids[0].tolist(), skip_special_tokens=True)
-                stats_dict = spec_stats.to_dict()
-            else:
-                text = self.generate(
-                    prompt=clean_prompt,
-                    max_length=max_length,
-                    temperature=temperature,
-                    top_k=top_k,
-                    top_p=top_p,
-                    use_neural=True,
-                    quantize_kv=quantize_kv,
-                )[0]
-                stats_dict = {"quantized_kv": quantize_kv, "speculative": False}
+            with self.domain_manager.request_adapter_context(detected_domains) as adapter_ctx:
+                if use_speculative:
+                    input_ids = torch.tensor(
+                        self.tokenizer.encode(clean_prompt, add_special_tokens=True),
+                        dtype=torch.long,
+                        device=self.device,
+                    ).unsqueeze(0)
+                    eos_id = self.tokenizer.special_token_ids.get("eos_token")
+                    out_ids, spec_stats = speculative_generate(
+                        target_model=self.model,
+                        input_ids=input_ids,
+                        max_length=max_length,
+                        gamma=speculative_gamma,
+                        temperature=temperature,
+                        top_k=top_k,
+                        top_p=top_p,
+                        eos_token_id=eos_id,
+                        quantize_kv=quantize_kv,
+                    )
+                    text = self.tokenizer.decode(out_ids[0].tolist(), skip_special_tokens=True)
+                    stats_dict = spec_stats.to_dict()
+                else:
+                    text = self.generate(
+                        prompt=clean_prompt,
+                        max_length=max_length,
+                        temperature=temperature,
+                        top_k=top_k,
+                        top_p=top_p,
+                        use_neural=True,
+                        quantize_kv=quantize_kv,
+                    )[0]
+                    stats_dict = {"quantized_kv": quantize_kv, "speculative": False}
+            if adapter_ctx.telemetry:
+                stats_dict.update(adapter_ctx.telemetry)
             return {
                 "generated_text": text,
                 "domain_id": primary_domain,
@@ -262,10 +265,11 @@ class InferenceEngine:
                 device=self.device,
             ).unsqueeze(0)
             eos_id = self.tokenizer.special_token_ids.get("eos_token")
+            adapter_ctx = self.domain_manager.prepare_stream_context(detected_domains)
 
             if use_speculative:
                 spec_stats = SpeculativeStats(quantized_kv=quantize_kv)
-                token_iter = stream_speculative_generate(
+                token_iter = iter(stream_speculative_generate(
                     target_model=self.model,
                     input_ids=input_ids,
                     max_length=max_length,
@@ -276,15 +280,23 @@ class InferenceEngine:
                     eos_token_id=eos_id,
                     quantize_kv=quantize_kv,
                     stats_out=spec_stats,
-                )
-                for next_tok in token_iter:
+                ))
+                while True:
+                    try:
+                        with self.domain_manager.step_stream_context(adapter_ctx):
+                            next_tok = next(token_iter)
+                    except StopIteration:
+                        break
                     tok_id = int(next_tok[0, 0].item())
                     token_str = self.tokenizer.decode([tok_id], skip_special_tokens=True)
                     if token_str:
                         yield {"type": "token", "content": token_str}
-                yield {"type": "stats", "stats": spec_stats.to_dict()}
+                final_stats = spec_stats.to_dict()
+                if adapter_ctx.telemetry:
+                    final_stats.update(adapter_ctx.telemetry)
+                yield {"type": "stats", "stats": final_stats}
             else:
-                for next_tok in self.model.stream_generate(
+                token_iter = iter(self.model.stream_generate(
                     input_ids=input_ids,
                     max_length=max_length,
                     temperature=temperature,
@@ -292,12 +304,21 @@ class InferenceEngine:
                     top_p=top_p,
                     eos_token_id=eos_id,
                     quantize_kv=quantize_kv,
-                ):
+                ))
+                while True:
+                    try:
+                        with self.domain_manager.step_stream_context(adapter_ctx):
+                            next_tok = next(token_iter)
+                    except StopIteration:
+                        break
                     tok_id = int(next_tok[0, 0].item())
                     token_str = self.tokenizer.decode([tok_id], skip_special_tokens=True)
                     if token_str:
                         yield {"type": "token", "content": token_str}
-                yield {"type": "stats", "stats": {"quantized_kv": quantize_kv, "speculative": False}}
+                final_stats = {"quantized_kv": quantize_kv, "speculative": False}
+                if adapter_ctx.telemetry:
+                    final_stats.update(adapter_ctx.telemetry)
+                yield {"type": "stats", "stats": final_stats}
 
             yield {"type": "done"}
             return

@@ -21,6 +21,7 @@ machine_learning/
 │   ├── speculative.py         # Lossless Speculative Decoding (draft-verify + SelfDraftModel)
 │   ├── lora.py                # PEFT Engine: LoRA, DoRA & Multi-Adapter Weighted Blending
 │   ├── moe_lora.py            # Token-Level Mixture-of-LoRA-Experts Router + Load Balancing
+│   ├── adapter_serving.py     # Thread-safe Multi-Tenant Punica/SGMV Adapter Serving & MoE Hot-Swap
 │   ├── domain_router.py       # Semantic Multi-Domain Query Router
 │   ├── domain_manager.py      # Domain discovery, adapter hot-swapping & blending orchestrator
 │   ├── rag_engine.py          # Hybrid BM25 + Vector RRF RAG Engine & .docx/.md/.jsonl ingestion
@@ -55,14 +56,15 @@ machine_learning/
 │   ├── app.jsx                # Interactive React studio with Auto-Route, SSE, Studio & Benchmarks
 │   ├── style.css              # Glassmorphism dark mode design system
 │   └── package.json           # React frontend metadata
-├── tests/                     # Pytest test suite (35 passing tests)
+├── tests/                     # Pytest test suite
 │   ├── test_model.py          # Model architecture & generation tests
 │   ├── test_tokenizer.py      # Tokenizer & whitespace preservation tests
 │   ├── test_domain_adaptation.py # LoRA injection, domain switching & card synthesis tests
 │   ├── test_upgrades.py       # GQA, SDPA, DoRA, Blending, Router, RAG & Evaluator tests
 │   ├── test_v2_upgrades.py    # MoE-LoRA, DPO/GRPO, RRF, Byte-BPE, Distiller, Quantizer & API tests
 │   ├── test_upgrade_a.py      # Multi-domain corpus, fast Byte-BPE, packing & GQA pretrain tests
-│   └── test_upgrade_b.py      # Speculative Decoding & INT8 KV-Cache compression tests
+│   ├── test_upgrade_b.py      # Speculative Decoding & INT8 KV-Cache compression tests
+│   └── test_upgrade_c.py      # Thread-safe multi-tenant adapter routing & MoE-LoRA hot-swap tests
 ├── upgrade.md                 # Deep research survey & upgrade roadmap status
 └── requirements.txt
 ```
@@ -123,6 +125,7 @@ Navigate to **`http://localhost:8000`** to access the OmniDomain AI Studio!
 - `POST /generate-card` - Generate a RAG-grounded knowledge card (supports `domain_id: "auto"`)
 - `POST /generate-text` - Grounded RAG or neural text generation
 - `POST /generate-stream` - Real-time Server-Sent Events (SSE) token streaming
+- `POST /domains/batch-infer` - SGMV-style single-batch multi-tenant adapter inference
 - `GET /diagnostics/metrics` - Architecture, tokenizer fidelity, and RAG/adapter diagnostics
 
 ## Training for a New Custom Domain

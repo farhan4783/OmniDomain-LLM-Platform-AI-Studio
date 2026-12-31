@@ -904,6 +904,15 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
                   🗜️ INT8 KV Cache ({inferenceStats.kv_cache_bytes || 0} B)
                 </span>
               )}
+              {inferenceStats && inferenceStats.moe_expert_usage && Object.entries(inferenceStats.moe_expert_usage).map(([dId, layers]) => {
+                const firstLayer = Object.values(layers)[0] || [];
+                const summary = firstLayer.map((v, i) => `E${i}:${Math.round(v * 100)}%`).join(' ');
+                return (
+                  <span key={`moe-${dId}`} className="card-badge" style={{ background: 'rgba(244, 114, 182, 0.18)', color: '#f472b6', border: '1px solid rgba(244, 114, 182, 0.35)' }}>
+                    🧠 MoE-LoRA [{dId.toUpperCase()}] {summary}
+                  </span>
+                );
+              })}
             </div>
           )}
 
@@ -1333,6 +1342,45 @@ function DiagnosticsView({ backendStatus, modelInfo }) {
           </div>
         )}
       </div>
+
+      {metrics && metrics.multi_tenant_serving && (
+        <div className="glass-panel" style={{ marginBottom: '2rem' }}>
+          <h2 className="panel-title"><span>⚡</span> Multi-Tenant Adapter Bank & MoE-LoRA Telemetry</h2>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '1rem' }}>
+            <span className="card-badge" style={{ background: 'rgba(16, 185, 129, 0.18)', color: '#6ee7b7', border: '1px solid rgba(16, 185, 129, 0.35)' }}>
+              Punica Context Routing: {metrics.multi_tenant_serving.multi_tenant_enabled ? 'ACTIVE' : 'STANDBY'}
+            </span>
+            <span className="card-badge" style={{ background: 'rgba(244, 114, 182, 0.18)', color: '#f472b6', border: '1px solid rgba(244, 114, 182, 0.35)' }}>
+              MoE-LoRA Hot-Swap: SUPPORTED
+            </span>
+            {Object.entries(metrics.multi_tenant_serving.loaded_adapters || {}).map(([dId, mode]) => (
+              <span key={dId} className="card-badge">
+                {dId.toUpperCase()}: {mode.toUpperCase()}
+              </span>
+            ))}
+          </div>
+          {metrics.multi_tenant_serving.last_telemetry?.moe_expert_usage ? (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem' }}>
+              {Object.entries(metrics.multi_tenant_serving.last_telemetry.moe_expert_usage).map(([dId, layers]) => (
+                <div key={dId} style={{ padding: '0.9rem', background: 'rgba(255,255,255,0.03)', borderRadius: '10px', border: '1px solid var(--border-subtle)' }}>
+                  <div style={{ fontWeight: 600, marginBottom: '0.5rem', color: '#f472b6' }}>
+                    🧠 {dId.toUpperCase()} Expert Routing Load
+                  </div>
+                  {Object.entries(layers).slice(0, 4).map(([layerName, probs]) => (
+                    <div key={layerName} style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
+                      <code style={{ color: '#cbd5e1' }}>{layerName}</code>: {probs.map((p, idx) => `E${idx} ${Math.round(p * 100)}%`).join(' · ')}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+              Run a Neural inference query targeting an MoE-LoRA domain (e.g. Cybersecurity) to view live per-expert token routing weights here.
+            </p>
+          )}
+        </div>
+      )}
 
       {metrics && metrics.domains && (
         <div className="glass-panel" style={{ marginBottom: '2rem' }}>
