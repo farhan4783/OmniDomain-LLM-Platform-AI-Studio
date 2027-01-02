@@ -132,11 +132,11 @@ Now that the core OmniDomain foundation (GQA + SDPA, DoRA, Token-Level MoE-LoRA,
   - **WebDev / Cybersecurity Verifiers**: Added `verify_code_syntax()` (Python AST, JSON, YAML), `lint_sigma_rule()`, and `verify_owasp_checklist()`, integrated into `InferenceEngine` (`generate_grounded`, `stream_generate`), `GET /tools`, `POST /tools/execute`, and React Playground verification badges.
 - **Verification**: Verified in `tests/test_upgrade_f.py` across all finance, clinical, and code/security verifiers, hybrid inference tool enrichment, and FastAPI `/tools` + `/generate-text` + `/generate-stream` endpoints.
 
-#### Upgrade G: Multi-Turn Conversational Memory & Claim-Level Inline Citations
-- **Current Gap**: `/generate-text` and `/generate-stream` in [api/main.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/api/main.py) are stateless single-turn endpoints.
-- **What to Build**:
-  - Session-backed **Multi-Turn Conversation History** with automatic context-window summarization.
-  - **Inline Claim Citations (`[1]`, `[2]`)** linking generated paragraphs directly to specific chunks in `sources` inside the React Playground.
+#### Upgrade G: Multi-Turn Conversational Memory & Claim-Level Inline Citations — ✅ Implemented
+- **Implemented (`src/conversation_memory.py`, `src/inference.py`, `api/main.py`, `frontend/app.jsx`)**:
+  1. **Session-Backed Multi-Turn Conversation History**: Added thread-safe `ConversationMemoryManager` maintaining per-session turns, automatic sliding-window extractive summarization (`Context Summary`) when turn count or character budgets overflow, and follow-up RAG query expansion (`extract_retrieval_query()`).
+  2. **Claim-Level Inline Citations (`[1]`, `[2]`)**: Added `attach_inline_citations()` linking non-code prose claims via semantic/lexical overlap directly to numbered `sources` chunks (`[1]`, `[2]`), returning structured claim-to-source mappings across `/generate-text`, SSE `/generate-stream`, session inspection endpoints (`GET /sessions`, `GET /sessions/{id}`, `DELETE /sessions/{id}`), and clickable React Playground citation badges & chunk drawers.
+- **Verification**: Verified in `tests/test_upgrade_g.py` covering automatic context-window compaction/summarization, inline `[1]`/`[2]` citation linking (preserving code fences), multi-turn follow-up RAG enrichment, and FastAPI session + streaming endpoints.
 
 ---
 

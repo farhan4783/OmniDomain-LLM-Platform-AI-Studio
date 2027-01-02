@@ -13,6 +13,7 @@ from ai_engine import WebDevAIEngine
 from domain_manager import get_domain_manager
 from rag_engine import get_rag_engine
 from agent_tools import DomainToolAgent
+from conversation_memory import ConversationMemoryManager, attach_inline_citations
 from speculative import (
     SpeculativeStats,
     speculative_generate,
@@ -38,6 +39,7 @@ class InferenceEngine:
         self.domain_manager = get_domain_manager(model=self.model, device=self.device)
         self.rag_engine = get_rag_engine()
         self.tool_agent = DomainToolAgent()
+        self.memory = ConversationMemoryManager()
     
     @torch.no_grad()
     def generate(
@@ -124,41 +126,54 @@ class InferenceEngine:
         use_speculative: bool = False,
         speculative_gamma: int = 4,
         run_tools: bool = True,
+        session_id: Optional[str] = None,
+        include_citations: bool = True,
     ) -> Dict[str, Any]:
         """
-        Generate domain-routed, RAG-grounded responses.
-        mode='neural': samples from the PyTorch transformer (with optional speculative decoding & INT8 KV cache).
-        mode='hybrid': combines Semantic Domain Routing + Hybrid RRF RAG + synthesis.
+        Generate domain-routed, RAG-grounded responses with optional multi-turn
+        session memory, inline claim citations ([1], [2]), and deterministic tools.
         """
         clean_prompt = prompt.strip()
+        rag_query = (
+            self.memory.extract_retrieval_query(session_id, clean_prompt)
+            if session_id
+            else clean_prompt
+        )
         if domain_id == "auto" or domain_id is None:
             primary_domain, detected_domains = self.domain_manager.route_query(
-                clean_prompt, apply_blend=(mode == "neural")
+                rag_query, apply_blend=(mode == "neural")
             )
         else:
             primary_domain = domain_id
             detected_domains = {domain_id: 1.0}
 
         rag_hits = self.rag_engine.retrieve_multi_domain(
-            clean_prompt, detected_domains, top_k=3
+            rag_query, detected_domains, top_k=3
         )
         sources = [
             {
+                "index": idx,
                 "domain_id": h["domain_id"],
                 "title": h["title"],
                 "source": h["source"],
                 "score": h.get("weighted_score", h["score"]),
                 "snippet": h["snippet"],
+                "content": h.get("content", h["snippet"]),
             }
-            for h in rag_hits
+            for idx, h in enumerate(rag_hits, start=1)
         ]
 
         if mode == "neural" and self.model is not None and self.tokenizer is not None:
+            neural_prompt = (
+                self.memory.build_contextual_prompt(session_id, clean_prompt)
+                if session_id
+                else clean_prompt
+            )
             stats_dict: Optional[Dict[str, Any]] = None
             with self.domain_manager.request_adapter_context(detected_domains) as adapter_ctx:
                 if use_speculative:
                     input_ids = torch.tensor(
-                        self.tokenizer.encode(clean_prompt, add_special_tokens=True),
+                        self.tokenizer.encode(neural_prompt, add_special_tokens=True),
                         dtype=torch.long,
                         device=self.device,
                     ).unsqueeze(0)
@@ -178,7 +193,7 @@ class InferenceEngine:
                     stats_dict = spec_stats.to_dict()
                 else:
                     text = self.generate(
-                        prompt=clean_prompt,
+                        prompt=neural_prompt,
                         max_length=max_length,
                         temperature=temperature,
                         top_k=top_k,
@@ -189,6 +204,9 @@ class InferenceEngine:
                     stats_dict = {"quantized_kv": quantize_kv, "speculative": False}
             if adapter_ctx.telemetry:
                 stats_dict.update(adapter_ctx.telemetry)
+            citations: List[Dict[str, Any]] = []
+            if include_citations and sources:
+                text, citations = attach_inline_citations(text, sources)
             tool_results = (
                 self.tool_agent.verify_and_enrich(
                     clean_prompt,
@@ -199,6 +217,17 @@ class InferenceEngine:
                 if run_tools
                 else []
             )
+            session_state = None
+            if session_id:
+                session_state = self.memory.add_exchange(
+                    session_id=session_id,
+                    user_prompt=clean_prompt,
+                    assistant_response=text,
+                    domain_id=primary_domain,
+                    sources=sources,
+                    citations=citations,
+                    tool_results=tool_results,
+                )
             return {
                 "generated_text": text,
                 "domain_id": primary_domain,
@@ -207,9 +236,14 @@ class InferenceEngine:
                 "mode": "neural",
                 "stats": stats_dict,
                 "tool_results": tool_results,
+                "citations": citations,
+                "session_id": session_id,
+                "history_summary": session_state["summary"] if session_state else None,
+                "turns_count": session_state["total_turns_count"] if session_state else None,
             }
 
         # Hybrid RAG + Domain Synthesis
+        session_state_before = self.memory.get_session_state(session_id) if session_id else None
         if rag_hits and (primary_domain != "webdev" or len(detected_domains) > 1):
             cfg = self.domain_manager.get_domain_config(primary_domain)
             domain_title = cfg.get("display_name", primary_domain.title())
@@ -217,6 +251,8 @@ class InferenceEngine:
             if len(detected_domains) > 1:
                 blend_str = ", ".join(f"{d.upper()} ({int(w*100)}%)" for d, w in detected_domains.items())
                 lines.append(f"*Cross-Domain Routing Active: {blend_str}*")
+            if session_state_before and session_state_before["summary"]:
+                lines.append(f"*Conversation Memory Summary: {session_state_before['summary']}*")
             for idx, hit in enumerate(rag_hits, 1):
                 lines.append(f"\n#### {idx}. {hit['title']} (`{hit['domain_id']}`)")
                 lines.append(hit["content"])
@@ -235,6 +271,10 @@ class InferenceEngine:
                     f"- **{h['title']}** (`{h['domain_id']}`)" for h in rag_hits
                 )
 
+        citations = []
+        if include_citations and sources:
+            text, citations = attach_inline_citations(text, sources)
+
         tool_results = (
             self.tool_agent.verify_and_enrich(
                 clean_prompt,
@@ -248,6 +288,18 @@ class InferenceEngine:
         if tool_results:
             text += self.tool_agent.format_markdown_section(tool_results)
 
+        session_state = None
+        if session_id:
+            session_state = self.memory.add_exchange(
+                session_id=session_id,
+                user_prompt=clean_prompt,
+                assistant_response=text,
+                domain_id=primary_domain,
+                sources=sources,
+                citations=citations,
+                tool_results=tool_results,
+            )
+
         return {
             "generated_text": text,
             "domain_id": primary_domain,
@@ -255,6 +307,10 @@ class InferenceEngine:
             "sources": sources,
             "mode": "hybrid",
             "tool_results": tool_results,
+            "citations": citations,
+            "session_id": session_id,
+            "history_summary": session_state["summary"] if session_state else None,
+            "turns_count": session_state["total_turns_count"] if session_state else None,
         }
 
     def stream_generate(
@@ -270,31 +326,59 @@ class InferenceEngine:
         use_speculative: bool = False,
         speculative_gamma: int = 4,
         run_tools: bool = True,
+        session_id: Optional[str] = None,
+        include_citations: bool = True,
     ) -> Iterator[Dict[str, Any]]:
-        """Yield incremental streaming chunks for SSE endpoints."""
+        """Yield incremental streaming chunks for SSE endpoints with session memory & citations."""
         if mode == "neural" and self.model is not None and self.tokenizer is not None:
+            clean_prompt = prompt.strip()
+            rag_query = (
+                self.memory.extract_retrieval_query(session_id, clean_prompt)
+                if session_id
+                else clean_prompt
+            )
             if domain_id == "auto" or domain_id is None:
                 primary_domain, detected_domains = self.domain_manager.route_query(
-                    prompt.strip(), apply_blend=True
+                    rag_query, apply_blend=True
                 )
             else:
                 primary_domain = domain_id
                 detected_domains = {domain_id: 1.0}
 
+            rag_hits = self.rag_engine.retrieve_multi_domain(rag_query, detected_domains, top_k=3)
+            sources = [
+                {
+                    "index": idx,
+                    "domain_id": h["domain_id"],
+                    "title": h["title"],
+                    "source": h["source"],
+                    "score": h.get("weighted_score", h["score"]),
+                    "snippet": h["snippet"],
+                }
+                for idx, h in enumerate(rag_hits, start=1)
+            ]
+
             yield {
                 "type": "meta",
                 "domain_id": primary_domain,
                 "detected_domains": detected_domains,
-                "sources": [],
+                "sources": sources,
+                "session_id": session_id,
             }
 
+            neural_prompt = (
+                self.memory.build_contextual_prompt(session_id, clean_prompt)
+                if session_id
+                else prompt
+            )
             input_ids = torch.tensor(
-                self.tokenizer.encode(prompt, add_special_tokens=True),
+                self.tokenizer.encode(neural_prompt, add_special_tokens=True),
                 dtype=torch.long,
                 device=self.device,
             ).unsqueeze(0)
             eos_id = self.tokenizer.special_token_ids.get("eos_token")
             adapter_ctx = self.domain_manager.prepare_stream_context(detected_domains)
+            collected_pieces: List[str] = []
 
             if use_speculative:
                 spec_stats = SpeculativeStats(quantized_kv=quantize_kv)
@@ -319,19 +403,12 @@ class InferenceEngine:
                     tok_id = int(next_tok[0, 0].item())
                     token_str = self.tokenizer.decode([tok_id], skip_special_tokens=True)
                     if token_str:
+                        collected_pieces.append(token_str)
                         yield {"type": "token", "content": token_str}
                 final_stats = spec_stats.to_dict()
                 if adapter_ctx.telemetry:
                     final_stats.update(adapter_ctx.telemetry)
                 yield {"type": "stats", "stats": final_stats}
-                if run_tools:
-                    t_res = self.tool_agent.verify_and_enrich(
-                        prompt.strip(),
-                        primary_domain=primary_domain,
-                        detected_domains=detected_domains,
-                    )
-                    if t_res:
-                        yield {"type": "tools", "tool_results": t_res}
             else:
                 token_iter = iter(self.model.stream_generate(
                     input_ids=input_ids,
@@ -351,19 +428,49 @@ class InferenceEngine:
                     tok_id = int(next_tok[0, 0].item())
                     token_str = self.tokenizer.decode([tok_id], skip_special_tokens=True)
                     if token_str:
+                        collected_pieces.append(token_str)
                         yield {"type": "token", "content": token_str}
                 final_stats = {"quantized_kv": quantize_kv, "speculative": False}
                 if adapter_ctx.telemetry:
                     final_stats.update(adapter_ctx.telemetry)
                 yield {"type": "stats", "stats": final_stats}
-                if run_tools:
-                    t_res = self.tool_agent.verify_and_enrich(
-                        prompt.strip(),
-                        primary_domain=primary_domain,
-                        detected_domains=detected_domains,
-                    )
-                    if t_res:
-                        yield {"type": "tools", "tool_results": t_res}
+
+            full_text = "".join(collected_pieces)
+            t_res = (
+                self.tool_agent.verify_and_enrich(
+                    clean_prompt,
+                    response_text=full_text,
+                    primary_domain=primary_domain,
+                    detected_domains=detected_domains,
+                )
+                if run_tools
+                else []
+            )
+            if t_res:
+                yield {"type": "tools", "tool_results": t_res}
+
+            citations = []
+            if include_citations and sources:
+                _, citations = attach_inline_citations(full_text, sources)
+            if citations:
+                yield {"type": "citations", "citations": citations}
+
+            if session_id:
+                s_state = self.memory.add_exchange(
+                    session_id=session_id,
+                    user_prompt=clean_prompt,
+                    assistant_response=full_text,
+                    domain_id=primary_domain,
+                    sources=sources,
+                    citations=citations,
+                    tool_results=t_res,
+                )
+                yield {
+                    "type": "session",
+                    "session_id": session_id,
+                    "history_summary": s_state["summary"],
+                    "turns_count": s_state["total_turns_count"],
+                }
 
             yield {"type": "done"}
             return
@@ -377,15 +484,22 @@ class InferenceEngine:
             top_p=top_p,
             mode=mode,
             run_tools=run_tools,
+            session_id=session_id,
+            include_citations=include_citations,
         )
         yield {
             "type": "meta",
             "domain_id": result["domain_id"],
             "detected_domains": result["detected_domains"],
             "sources": result["sources"],
+            "session_id": result.get("session_id"),
+            "history_summary": result.get("history_summary"),
+            "turns_count": result.get("turns_count"),
         }
         if result.get("tool_results"):
             yield {"type": "tools", "tool_results": result["tool_results"]}
+        if result.get("citations"):
+            yield {"type": "citations", "citations": result["citations"]}
         words = result["generated_text"].split(" ")
         chunk_size = 4
         for i in range(0, len(words), chunk_size):

@@ -8,7 +8,7 @@ const API_BASE = window.location.origin.includes(':8000') || window.location.ori
 // ==========================================
 // Reusable Markdown & Syntax Highlighting Component
 // ==========================================
-function MarkdownRenderer({ content }) {
+function MarkdownRenderer({ content, onCitationClick }) {
   const containerRef = useRef(null);
 
   useEffect(() => {
@@ -21,20 +21,39 @@ function MarkdownRenderer({ content }) {
 
   const rawHtml = useMemo(() => {
     if (!content) return '';
+    let html = '';
     if (window.marked) {
       try {
-        return window.marked.parse(content);
+        html = window.marked.parse(content);
       } catch (e) {
         console.error("Markdown parse error:", e);
+        html = content.replace(/\n/g, '<br/>');
       }
+    } else {
+      html = content.replace(/\n/g, '<br/>');
     }
-    return content.replace(/\n/g, '<br/>');
-  }, [content]);
+    if (onCitationClick) {
+      // Turn inline [1], [2] markers outside HTML tags into clickable source badges
+      html = html.replace(/\[(\d{1,2})\](?![^<]*>|[^<]*<\/code>|[^<]*<\/pre>)/g, (match, num) =>
+        `<button type="button" data-cite-idx="${num}" style="display:inline-flex;align-items:center;padding:0.05rem 0.4rem;margin:0 0.15rem;border-radius:6px;background:rgba(56,189,248,0.18);color:#38bdf8;border:1px solid rgba(56,189,248,0.45);font-size:0.75rem;font-weight:600;cursor:pointer;">[${num}]</button>`
+      );
+    }
+    return html;
+  }, [content, Boolean(onCitationClick)]);
+
+  const handleClick = (e) => {
+    if (!onCitationClick) return;
+    const btn = e.target.closest('[data-cite-idx]');
+    if (btn) {
+      onCitationClick(parseInt(btn.getAttribute('data-cite-idx'), 10));
+    }
+  };
 
   return (
     <div 
       ref={containerRef}
       className="markdown-body-custom"
+      onClick={handleClick}
       dangerouslySetInnerHTML={{ __html: rawHtml }}
     />
   );
@@ -673,6 +692,11 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
   const [routeMeta, setRouteMeta] = useState(null);
   const [inferenceStats, setInferenceStats] = useState(null);
   const [toolResults, setToolResults] = useState([]);
+  const [citations, setCitations] = useState([]);
+  const [sessionId, setSessionId] = useState(() => `chat-${Date.now().toString(36)}`);
+  const [turnsCount, setTurnsCount] = useState(0);
+  const [historySummary, setHistorySummary] = useState('');
+  const [highlightedSourceIdx, setHighlightedSourceIdx] = useState(null);
   const [error, setError] = useState(null);
 
   const presets = [
@@ -682,6 +706,18 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
     { label: "React Code", text: "Complete this React hook:\n\nfunction useLocalStorage(key, initialValue) {" }
   ];
 
+  const handleResetSession = async () => {
+    try {
+      await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+    } catch {}
+    setSessionId(`chat-${Date.now().toString(36)}`);
+    setTurnsCount(0);
+    setHistorySummary('');
+    setGeneratedText('');
+    setCitations([]);
+    setHighlightedSourceIdx(null);
+  };
+
   const handleGenerateText = async () => {
     if (!prompt.trim()) return;
     setLoading(true);
@@ -690,6 +726,8 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
     setRouteMeta(null);
     setInferenceStats(null);
     setToolResults([]);
+    setCitations([]);
+    setHighlightedSourceIdx(null);
 
     try {
       if (useStreaming) {
@@ -707,6 +745,8 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
             quantize_kv: quantizeKv,
             use_speculative: useSpeculative,
             speculative_gamma: 4,
+            session_id: sessionId,
+            include_citations: true,
           }),
         });
 
@@ -729,12 +769,19 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
             const payload = JSON.parse(part.slice(6));
             if (payload.type === 'meta') {
               setRouteMeta(payload);
+              if (payload.turns_count !== undefined && payload.turns_count !== null) setTurnsCount(payload.turns_count);
+              if (payload.history_summary) setHistorySummary(payload.history_summary);
             } else if (payload.type === 'token') {
               setGeneratedText(prev => prev + payload.content);
             } else if (payload.type === 'stats') {
               setInferenceStats(payload.stats);
             } else if (payload.type === 'tools') {
               setToolResults(payload.tool_results || []);
+            } else if (payload.type === 'citations') {
+              setCitations(payload.citations || []);
+            } else if (payload.type === 'session') {
+              if (payload.turns_count !== undefined) setTurnsCount(payload.turns_count);
+              if (payload.history_summary) setHistorySummary(payload.history_summary);
             }
           }
         }
@@ -753,6 +800,8 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
             quantize_kv: quantizeKv,
             use_speculative: useSpeculative,
             speculative_gamma: 4,
+            session_id: sessionId,
+            include_citations: true,
           }),
         });
 
@@ -770,6 +819,9 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
         });
         if (data.stats) setInferenceStats(data.stats);
         if (data.tool_results) setToolResults(data.tool_results);
+        if (data.citations) setCitations(data.citations);
+        if (data.turns_count !== undefined && data.turns_count !== null) setTurnsCount(data.turns_count);
+        if (data.history_summary) setHistorySummary(data.history_summary);
       }
     } catch (err) {
       setError(err.message || "Failed to generate text.");
@@ -873,6 +925,20 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
             />
           </div>
 
+          <div className="form-group" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <span className="card-badge" style={{ background: 'rgba(16, 185, 129, 0.14)', color: '#6ee7b7', border: '1px solid rgba(16, 185, 129, 0.35)' }}>
+              💬 Multi-Turn Memory ({turnsCount} turns)
+            </span>
+            <button type="button" className="btn-secondary" style={{ padding: '0.25rem 0.65rem', fontSize: '0.75rem' }} onClick={handleResetSession}>
+              New Session
+            </button>
+          </div>
+          {historySummary && (
+            <div style={{ padding: '0.6rem 0.75rem', marginBottom: '0.75rem', borderRadius: '8px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-subtle)', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+              <strong>Context Summary:</strong> {historySummary}
+            </div>
+          )}
+
           <button 
             className="btn-primary"
             onClick={handleGenerateText}
@@ -951,8 +1017,36 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
                 </button>
               </div>
               <div style={{ padding: '1.25rem' }}>
-                <MarkdownRenderer content={generatedText} />
+                <MarkdownRenderer content={generatedText} onCitationClick={(idx) => setHighlightedSourceIdx(idx)} />
               </div>
+              {routeMeta && routeMeta.sources && routeMeta.sources.length > 0 && (
+                <div style={{ padding: '1rem 1.25rem', borderTop: '1px solid var(--border-subtle)', background: 'rgba(15, 23, 42, 0.55)' }}>
+                  <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#38bdf8', marginBottom: '0.6rem' }}>
+                    📚 Claim Citations & Grounded Source Chunks ({citations.length} links)
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    {routeMeta.sources.map((src, sIdx) => {
+                      const num = src.index || sIdx + 1;
+                      const isActive = highlightedSourceIdx === num;
+                      return (
+                        <div key={num} style={{
+                          padding: '0.65rem 0.85rem',
+                          borderRadius: '8px',
+                          background: isActive ? 'rgba(56, 189, 248, 0.14)' : 'rgba(255,255,255,0.03)',
+                          border: isActive ? '1px solid rgba(56, 189, 248, 0.65)' : '1px solid var(--border-subtle)',
+                          fontSize: '0.8rem',
+                        }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
+                            <strong>[{num}] {src.title}</strong>
+                            <span className="card-badge" style={{ fontSize: '0.7rem' }}>{src.domain_id} · {src.source}</span>
+                          </div>
+                          <div style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>{src.snippet}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="empty-state">

@@ -134,6 +134,8 @@ class GenerateTextRequest(BaseModel):
     use_speculative: bool = Field(False, description="Enable lossless Speculative Decoding")
     speculative_gamma: int = Field(4, ge=1, le=8, description="Draft lookahead tokens")
     run_tools: bool = Field(True, description="Run deterministic domain calculators & verifiers")
+    session_id: Optional[str] = Field(None, description="Optional chat session ID for multi-turn memory")
+    include_citations: bool = Field(True, description="Attach inline [1], [2] claim citations linked to sources")
 
 
 class ToolExecuteRequest(BaseModel):
@@ -150,6 +152,10 @@ class GenerateTextResponse(BaseModel):
     mode: Optional[str] = None
     stats: Optional[Dict[str, Any]] = None
     tool_results: Optional[List[Dict[str, Any]]] = None
+    citations: Optional[List[Dict[str, Any]]] = None
+    session_id: Optional[str] = None
+    history_summary: Optional[str] = None
+    turns_count: Optional[int] = None
 
 
 class TopicInfo(BaseModel):
@@ -553,6 +559,8 @@ async def generate_text(request: GenerateTextRequest):
             use_speculative=request.use_speculative,
             speculative_gamma=request.speculative_gamma,
             run_tools=request.run_tools,
+            session_id=request.session_id,
+            include_citations=request.include_citations,
         )
         return GenerateTextResponse(
             prompt=request.prompt,
@@ -563,6 +571,10 @@ async def generate_text(request: GenerateTextRequest):
             mode=result.get("mode"),
             stats=result.get("stats"),
             tool_results=result.get("tool_results"),
+            citations=result.get("citations"),
+            session_id=result.get("session_id"),
+            history_summary=result.get("history_summary"),
+            turns_count=result.get("turns_count"),
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -587,10 +599,37 @@ async def generate_stream(request: GenerateTextRequest):
             use_speculative=request.use_speculative,
             speculative_gamma=request.speculative_gamma,
             run_tools=request.run_tools,
+            session_id=request.session_id,
+            include_citations=request.include_citations,
         ):
             yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.get("/sessions")
+async def list_chat_sessions():
+    """List active multi-turn conversation memory sessions."""
+    if inference_engine is None:
+        return {"sessions": []}
+    return {"sessions": inference_engine.memory.list_sessions()}
+
+
+@app.get("/sessions/{session_id}")
+async def get_chat_session(session_id: str):
+    """Retrieve turn history and compressed context summary for a chat session."""
+    if inference_engine is None:
+        raise HTTPException(status_code=503, detail="Inference engine not loaded")
+    return inference_engine.memory.get_session_state(session_id)
+
+
+@app.delete("/sessions/{session_id}")
+async def clear_chat_session(session_id: str):
+    """Reset/delete a conversation session."""
+    if inference_engine is None:
+        raise HTTPException(status_code=503, detail="Inference engine not loaded")
+    cleared = inference_engine.memory.clear_session(session_id)
+    return {"session_id": session_id, "cleared": cleared}
 
 
 @app.get("/tools")
@@ -758,6 +797,8 @@ async def get_diagnostics_metrics():
             "continual_replay_supported": True,
             "dense_vector_rerank_supported": True,
             "agentic_tools_supported": True,
+            "conversational_memory_supported": True,
+            "inline_citations_supported": True,
         }
     return {
         "architecture": model_arch,
@@ -767,6 +808,7 @@ async def get_diagnostics_metrics():
         "vector_indices": rag.get_vector_status(),
         "domains": dm.list_domains(),
         "multi_tenant_serving": dm.get_serving_status(),
+        "active_sessions": len(inference_engine.memory.list_sessions()) if inference_engine else 0,
     }
 
 
