@@ -13,12 +13,17 @@ import math
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 
+from bs4 import BeautifulSoup
+import requests
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+
+from vector_store import PersistentVectorIndex, CrossEncoderReranker
 
 
 def chunk_text(text: str, chunk_size: int = 600, overlap: int = 120) -> List[str]:
@@ -45,11 +50,75 @@ def chunk_text(text: str, chunk_size: int = 600, overlap: int = 120) -> List[str
     return chunks
 
 
+def _format_table_rows_markdown(rows: List[List[str]]) -> str:
+    """Convert extracted table rows into clean Markdown table format."""
+    cleaned = [[re.sub(r"\s+", " ", str(cell or "")).strip() for cell in row] for row in rows if any(cell for cell in row)]
+    if not cleaned:
+        return ""
+    col_count = max(len(r) for r in cleaned)
+    padded = [r + [""] * (col_count - len(r)) for r in cleaned]
+    lines = ["| " + " | ".join(padded[0]) + " |", "| " + " | ".join(["---"] * col_count) + " |"]
+    for row in padded[1:]:
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
+def _extract_pdf_native(raw_bytes: bytes) -> str:
+    """
+    Zero-dependency fallback PDF layout & text extractor.
+    Handles uncompressed and FlateDecode object streams, BT/ET text operators,
+    and columnar tabular spacing.
+    """
+    if not raw_bytes.lstrip().startswith(b"%PDF"):
+        raise ValueError("Invalid PDF header.")
+
+    chunks: List[str] = []
+    # Collect stream contents (decompressing FlateDecode where applicable)
+    stream_pattern = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
+    candidates = [m.group(1) for m in stream_pattern.finditer(raw_bytes)] or [raw_bytes]
+
+    decoded_streams: List[str] = []
+    for raw_stream in candidates:
+        data = raw_stream
+        try:
+            data = zlib.decompress(raw_stream)
+        except Exception:
+            pass
+        decoded_streams.append(data.decode("latin-1", errors="replace"))
+
+    literal_pat = re.compile(r"\((?:\\.|[^\\)])*\)")
+    for stream_text in decoded_streams:
+        for line in re.findall(r"\((?:\\.|[^\\)])*\)\s*Tj|\[(.*?)\]\s*TJ", stream_text, flags=re.DOTALL):
+            if line:
+                parts = [
+                    p[1:-1].replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+                    for p in literal_pat.findall(line)
+                ]
+                if parts:
+                    chunks.append(" ".join(parts))
+        for match in re.finditer(r"(\((?:\\.|[^\\)])*\))\s*(?:Tj|'|\" )", stream_text):
+            lit = match.group(1)[1:-1].replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
+            if lit.strip():
+                chunks.append(lit.strip())
+
+    # Preserve simple pipe-delimited rows or whitespace-aligned lines cleanly
+    return "\n".join(dict.fromkeys(c.strip() for c in chunks if c.strip()))
+
+
 def extract_text_from_bytes(filename: str, raw_bytes: bytes) -> str:
-    """Extract plain text from uploaded .txt, .md, .docx, .json, .jsonl, or .pdf files."""
+    """
+    Extract structured text & tables from uploaded .txt, .md, .docx, .json, .jsonl,
+    .html, or .pdf (pdfplumber tables -> pypdf layout -> native PDF parser fallback).
+    """
     ext = Path(filename).suffix.lower()
     if ext in (".txt", ".md"):
         return raw_bytes.decode("utf-8", errors="replace")
+
+    if ext in (".html", ".htm"):
+        soup = BeautifulSoup(raw_bytes.decode("utf-8", errors="replace"), "html.parser")
+        for tag in soup(["script", "style", "nav", "footer"]):
+            tag.decompose()
+        return soup.get_text(separator="\n")
 
     if ext == ".docx":
         with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
@@ -59,12 +128,38 @@ def extract_text_from_bytes(filename: str, raw_bytes: bytes) -> str:
         return "\n".join(texts)
 
     if ext == ".pdf":
+        # 1. Preferred: pdfplumber with layout & Markdown table extraction
+        try:
+            import pdfplumber  # type: ignore
+
+            pages_out: List[str] = []
+            with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
+                for page in pdf.pages:
+                    p_txt = page.extract_text(layout=True) or page.extract_text() or ""
+                    if p_txt.strip():
+                        pages_out.append(p_txt.strip())
+                    for table in page.extract_tables() or []:
+                        md_tbl = _format_table_rows_markdown(table)
+                        if md_tbl:
+                            pages_out.append(md_tbl)
+            return "\n\n".join(pages_out)
+        except ImportError:
+            pass
+
+        # 2. Secondary: pypdf layout extraction
         try:
             import pypdf  # type: ignore
+
             reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
             return "\n".join(page.extract_text() or "" for page in reader.pages)
-        except ImportError as exc:
-            raise ValueError("PDF ingestion requires 'pypdf' installed; .md, .txt, .docx, .json, .jsonl are natively supported.") from exc
+        except ImportError:
+            pass
+
+        # 3. Built-in zero-dependency native PDF layout & stream parser
+        extracted = _extract_pdf_native(raw_bytes)
+        if not extracted.strip():
+            raise ValueError("Could not extract text from PDF; ensure it contains selectable text rather than scanned images.")
+        return extracted
 
     if ext in (".json", ".jsonl"):
         return raw_bytes.decode("utf-8", errors="replace")
@@ -73,13 +168,28 @@ def extract_text_from_bytes(filename: str, raw_bytes: bytes) -> str:
 
 
 class HybridDomainIndex:
-    """In-memory Hybrid BM25 + Subword Vector TF-IDF index with Reciprocal Rank Fusion (RRF)."""
+    """
+    2-Stage Retrieval Engine combining:
+    - Stage 1: BM25 lexical + Subword Char-TFIDF + Persistent Dense Vector Index (`vector.index`) fused via RRF
+    - Stage 2: Cross-Encoder Reranker over top-20 RRF candidates down to top-K precision passages
+    """
 
-    def __init__(self, domain_id: str, k1: float = 1.5, b: float = 0.75, rrf_k: int = 60):
+    def __init__(
+        self,
+        domain_id: str,
+        k1: float = 1.5,
+        b: float = 0.75,
+        rrf_k: int = 60,
+        index_dir: Optional[Path] = None,
+    ):
         self.domain_id = domain_id
         self.k1 = k1
         self.b = b
         self.rrf_k = rrf_k
+        self.index_dir = Path(index_dir) if index_dir else None
+        self.vector_index_path = (self.index_dir / "vector.index") if self.index_dir else None
+        self.vector_index = PersistentVectorIndex(index_path=self.vector_index_path)
+        self.reranker = CrossEncoderReranker()
         self.docs: List[Dict[str, Any]] = []
         self.doc_tokens: List[List[str]] = []
         self.doc_freqs: Counter = Counter()
@@ -87,6 +197,7 @@ class HybridDomainIndex:
         self.idf: Dict[str, float] = {}
         self.vectorizer: Optional[TfidfVectorizer] = None
         self.tfidf_matrix = None
+        self.loaded_vector_from_cache: bool = False
 
     def _tokenize(self, text: str) -> List[str]:
         return re.findall(r"[a-z0-9_+.#-]+", text.lower())
@@ -132,7 +243,9 @@ class HybridDomainIndex:
             self.vectorizer = None
             self.tfidf_matrix = None
 
-    def search(self, query: str, top_k: int = 3) -> List[Dict[str, Any]]:
+        self.loaded_vector_from_cache = self.vector_index.build_or_load(docs, corpus_strings)
+
+    def search(self, query: str, top_k: int = 3, use_reranker: bool = True) -> List[Dict[str, Any]]:
         if not self.docs:
             return []
 
@@ -163,7 +276,7 @@ class HybridDomainIndex:
             if total_bm25 > 0.05:
                 bm25_scores[idx] = total_bm25
 
-        # Dense/Subword Vector Cosine Similarity
+        # Subword Vector Cosine Similarity
         vec_scores: Dict[int, float] = {}
         if self.vectorizer is not None and self.tfidf_matrix is not None:
             q_vec = self.vectorizer.transform([query])
@@ -172,7 +285,12 @@ class HybridDomainIndex:
                 if sim > 0.08:
                     vec_scores[idx] = float(sim)
 
-        candidate_ids = set(bm25_scores.keys()) | set(vec_scores.keys())
+        # Dense Bi-Encoder Vector Similarity (from persistent vector.index)
+        dense_pool_k = max(20, top_k * 5)
+        dense_hits = self.vector_index.search(query, top_k=dense_pool_k)
+        dense_scores: Dict[int, float] = {idx: sim for idx, sim in dense_hits}
+
+        candidate_ids = set(bm25_scores.keys()) | set(vec_scores.keys()) | set(dense_scores.keys())
         if not candidate_ids:
             return []
 
@@ -184,6 +302,10 @@ class HybridDomainIndex:
             idx: rank
             for rank, (idx, _) in enumerate(sorted(vec_scores.items(), key=lambda x: -x[1]), start=1)
         }
+        dense_ranked = {
+            idx: rank
+            for rank, (idx, _) in enumerate(sorted(dense_scores.items(), key=lambda x: -x[1]), start=1)
+        }
 
         fused = []
         for idx in candidate_ids:
@@ -192,27 +314,38 @@ class HybridDomainIndex:
                 rrf += 1.0 / (self.rrf_k + bm25_ranked[idx])
             if idx in vec_ranked:
                 rrf += 1.0 / (self.rrf_k + vec_ranked[idx])
-            # Scale RRF into intuitive 0..5 range + small bm25 tie-breaker
-            combined = rrf * 100.0 + bm25_scores.get(idx, 0.0) * 0.15 + vec_scores.get(idx, 0.0) * 0.5
+            if idx in dense_ranked:
+                rrf += 1.25 / (self.rrf_k + dense_ranked[idx])
+            combined = (
+                rrf * 100.0
+                + bm25_scores.get(idx, 0.0) * 0.15
+                + vec_scores.get(idx, 0.0) * 0.5
+                + dense_scores.get(idx, 0.0) * 1.2
+            )
             fused.append((combined, idx))
 
         fused.sort(key=lambda x: -x[0])
-        results = []
-        for score, idx in fused[:top_k]:
+        pool_limit = max(20, top_k) if use_reranker else top_k
+        stage1_results = []
+        for score, idx in fused[:pool_limit]:
             doc = self.docs[idx]
             content = doc.get("content", "")
             snippet = content[:320] + ("..." if len(content) > 320 else "")
-            results.append({
+            stage1_results.append({
                 "domain_id": self.domain_id,
                 "title": doc.get("title", "Domain Reference"),
                 "source": doc.get("source", "knowledge_base"),
                 "score": round(float(score), 3),
                 "bm25_score": round(bm25_scores.get(idx, 0.0), 3),
                 "vector_score": round(vec_scores.get(idx, 0.0), 3),
+                "dense_score": round(dense_scores.get(idx, 0.0), 3),
                 "snippet": snippet,
                 "content": content,
             })
-        return results
+
+        if use_reranker and stage1_results:
+            return self.reranker.rerank(query, stage1_results, top_k=top_k)
+        return stage1_results[:top_k]
 
 
 class DomainRAGEngine:
@@ -288,7 +421,7 @@ class DomainRAGEngine:
         if not domain_dir.exists():
             return
         docs = self._load_domain_docs(domain_dir)
-        idx = HybridDomainIndex(domain_id)
+        idx = HybridDomainIndex(domain_id, index_dir=domain_dir)
         idx.build(docs)
         self.indices[domain_id] = idx
 
@@ -390,6 +523,94 @@ class DomainRAGEngine:
                 )
                 added += 1
         return added
+
+    def ingest_url(
+        self,
+        domain_id: str,
+        url: str,
+        chunk_size: int = 600,
+        overlap: int = 120,
+        timeout: int = 10,
+        fetcher=None,
+    ) -> Dict[str, Any]:
+        """Fetch an HTTP/HTTPS web page, parse readable prose & tables, chunk and index into RAG."""
+        clean_url = url.strip()
+        if not clean_url.startswith(("http://", "https://")):
+            raise ValueError("URL must start with http:// or https://")
+
+        if fetcher is not None:
+            html_text = fetcher(clean_url)
+        else:
+            resp = requests.get(
+                clean_url,
+                timeout=timeout,
+                headers={"User-Agent": "OmniDomain-RAG-Ingestor/1.0"},
+            )
+            resp.raise_for_status()
+            html_text = resp.text
+
+        soup = BeautifulSoup(html_text, "html.parser")
+        page_title = (soup.title.string.strip() if soup.title and soup.title.string else clean_url)
+        for tag in soup(["script", "style", "nav", "footer", "aside", "noscript"]):
+            tag.decompose()
+
+        blocks: List[str] = []
+        for table in soup.find_all("table"):
+            rows = []
+            for tr in table.find_all("tr"):
+                cells = [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"])]
+                if cells:
+                    rows.append(cells)
+            md_tbl = _format_table_rows_markdown(rows)
+            if md_tbl:
+                blocks.append(md_tbl)
+            table.decompose()
+
+        text_elements = soup.find_all(["h1", "h2", "h3", "h4", "p", "li"])
+        if text_elements:
+            for el in text_elements:
+                t = el.get_text(" ", strip=True)
+                if len(t) >= 20:
+                    blocks.append(t)
+        else:
+            raw_text = soup.get_text(separator=" ", strip=True)
+            if raw_text:
+                blocks.append(raw_text)
+
+        full_text = "\n\n".join(blocks).strip()
+        chunks = chunk_text(full_text, chunk_size=chunk_size, overlap=overlap)
+        if not chunks:
+            raise ValueError(f"No readable content extracted from {clean_url}")
+
+        for i, chunk in enumerate(chunks):
+            self.add_knowledge(
+                domain_id,
+                title=f"{page_title[:70]} (Part {i + 1}/{len(chunks)})",
+                content=chunk,
+                tags=["web", domain_id],
+                source=clean_url,
+            )
+
+        return {
+            "domain_id": domain_id,
+            "url": clean_url,
+            "title": page_title,
+            "chunks_indexed": len(chunks),
+        }
+
+    def get_vector_status(self) -> Dict[str, Any]:
+        """Return persistent vector.index & reranker diagnostics across registered domains."""
+        per_domain: Dict[str, Any] = {}
+        for d_id, idx in self.indices.items():
+            per_domain[d_id] = {
+                "docs": len(idx.docs),
+                "vector_index_exists": bool(idx.vector_index_path and idx.vector_index_path.exists()),
+                "vector_dim": int(idx.vector_index.embeddings.shape[1]) if idx.vector_index.embeddings.ndim == 2 else 0,
+                "backend": idx.vector_index.backend,
+                "loaded_from_cache": idx.loaded_vector_from_cache,
+                "reranker": idx.reranker.backend_name,
+            }
+        return per_domain
 
     def get_domain_knowledge(self, domain_id: str) -> List[Dict[str, Any]]:
         idx = self.indices.get(domain_id)

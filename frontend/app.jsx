@@ -968,6 +968,7 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
   const [kbContent, setKbContent] = useState('');
   const [kbTags, setKbTags] = useState('');
   const [uploadFile, setUploadFile] = useState(null);
+  const [ingestUrl, setIngestUrl] = useState('');
 
   const [trainDomain, setTrainDomain] = useState('medical');
   const [trainMode, setTrainMode] = useState('dora');
@@ -1062,6 +1063,24 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
       if (!res.ok) throw new Error(data.detail || 'Upload failed');
       setStatusMsg(`Uploaded "${data.filename}" (${data.chunks_indexed} chunks indexed into [${kbDomain}] RAG)!`);
       setUploadFile(null);
+    } catch (err) {
+      setStatusMsg(`Error: ${err.message}`);
+    }
+  };
+
+  const handleIngestUrl = async () => {
+    if (!ingestUrl.trim()) return;
+    setStatusMsg('');
+    try {
+      const res = await fetch(`${API_BASE}/domains/${encodeURIComponent(kbDomain)}/ingest-url`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: ingestUrl.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'URL ingestion failed');
+      setStatusMsg(`Ingested URL "${data.title}" (${data.chunks_indexed} chunks indexed into [${kbDomain}] vector.index)!`);
+      setIngestUrl('');
     } catch (err) {
       setStatusMsg(`Error: ${err.message}`);
     }
@@ -1187,10 +1206,15 @@ function DomainStudioView({ domains, onRefreshDomains, onSelectDomain }) {
             </select>
           </div>
           <div className="form-group" style={{ padding: '0.85rem', borderRadius: '10px', background: 'rgba(255,255,255,0.03)', border: '1px dashed rgba(56,189,248,0.4)' }}>
-            <label className="form-label">Upload File (.txt, .md, .docx, .json, .jsonl)</label>
-            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-              <input type="file" accept=".txt,.md,.docx,.json,.jsonl,.pdf" onChange={e => setUploadFile(e.target.files?.[0] || null)} style={{ fontSize: '0.8rem', color: '#cbd5e1' }} />
+            <label className="form-label">Upload File (.txt, .md, .docx, .pdf, .json, .jsonl)</label>
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+              <input type="file" accept=".txt,.md,.docx,.json,.jsonl,.pdf,.html" onChange={e => setUploadFile(e.target.files?.[0] || null)} style={{ fontSize: '0.8rem', color: '#cbd5e1' }} />
               <button type="button" className="btn-secondary" onClick={handleFileUpload} disabled={!uploadFile}>Upload & Chunk</button>
+            </div>
+            <label className="form-label">Or Ingest Web Page URL (Prose & Tables)</label>
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+              <input className="form-input" style={{ margin: 0 }} placeholder="https://example.com/guidelines" value={ingestUrl} onChange={e => setIngestUrl(e.target.value)} />
+              <button type="button" className="btn-secondary" style={{ whiteSpace: 'nowrap' }} onClick={handleIngestUrl} disabled={!ingestUrl.trim()}>Ingest URL</button>
             </div>
           </div>
           <form onSubmit={handleAddKnowledge}>
@@ -1444,6 +1468,7 @@ function DiagnosticsView({ backendStatus, modelInfo }) {
                 </div>
                 <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                   RAG Indexed Docs: <strong>{metrics.rag_indexed_docs?.[d.id] || 0}</strong> · Topics: {d.topics_count}
+                  {metrics.vector_indices?.[d.id]?.vector_index_exists ? ` · vec(${metrics.vector_indices[d.id].vector_dim}d/${metrics.vector_indices[d.id].backend})` : ''}
                 </div>
               </div>
             ))}

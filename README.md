@@ -25,7 +25,8 @@ machine_learning/
 │   ├── adapter_serving.py     # Thread-safe Multi-Tenant Punica/SGMV Adapter Serving & MoE Hot-Swap
 │   ├── domain_router.py       # Semantic Multi-Domain Query Router
 │   ├── domain_manager.py      # Domain discovery, adapter hot-swapping & blending orchestrator
-│   ├── rag_engine.py          # Hybrid BM25 + Vector RRF RAG Engine & .docx/.md/.jsonl ingestion
+│   ├── rag_engine.py          # 2-Stage Hybrid BM25 + Dense Vector RRF + Cross-Encoder Reranker RAG & URL/PDF ingest
+│   ├── vector_store.py        # Dense Bi-Encoder, Persistent vector.index & Cross-Encoder Reranker
 │   ├── distiller.py           # Automated SFT/DPO/Eval dataset distillation from domain docs
 │   ├── quantizer.py           # Group-wise INT8/INT4 quantization & edge bundle exporter
 │   ├── job_runner.py          # Background training & alignment job manager
@@ -66,7 +67,8 @@ machine_learning/
 │   ├── test_upgrade_a.py      # Multi-domain corpus, fast Byte-BPE, packing & GQA pretrain tests
 │   ├── test_upgrade_b.py      # Speculative Decoding & INT8 KV-Cache compression tests
 │   ├── test_upgrade_c.py      # Thread-safe multi-tenant adapter routing & MoE-LoRA hot-swap tests
-│   └── test_upgrade_d.py      # TIES-Merging, DARE adapter fusion & continual replay buffer tests
+│   ├── test_upgrade_d.py      # TIES-Merging, DARE adapter fusion & continual replay buffer tests
+│   └── test_upgrade_e.py      # Dense Bi-Encoder, persistent vector.index, Cross-Encoder & PDF/URL ingest tests
 ├── upgrade.md                 # Deep research survey & upgrade roadmap status
 └── requirements.txt
 ```
@@ -120,7 +122,7 @@ Navigate to **`http://localhost:8000`** to access the OmniDomain AI Studio!
 - `POST /domains/route` - Classify query across domains and return affinity weights
 - `POST /domains/fuse` - Conflict-free TIES-Merging / DARE adapter fusion
 - `POST /domains/create` - Dynamically register a new vertical domain manifest
-- `GET /domains/{domain_id}/knowledge`, `POST /domains/{domain_id}/knowledge`, & `POST /domains/{domain_id}/upload` - Inspect, add, or upload `.txt/.md/.docx/.json/.jsonl` RAG knowledge
+- `GET /domains/{domain_id}/knowledge`, `POST /domains/{domain_id}/knowledge`, `POST /domains/{domain_id}/upload`, & `POST /domains/{domain_id}/ingest-url` - Inspect or ingest `.txt/.md/.docx/.pdf/.json/.jsonl` files & web URLs into RAG + `vector.index`
 - `POST /domains/{domain_id}/distill` - Auto-distill SFT (`train.jsonl`), DPO (`dpo.jsonl`), and `eval.jsonl` datasets
 - `POST /domains/{domain_id}/train` & `GET /domains/{domain_id}/train-status` - Launch & monitor background LoRA/DoRA/MoE-LoRA/DPO/GRPO jobs
 - `POST /domains/{domain_id}/benchmark` - Run RAG Recall@3, Distinct-n, AST syntax & Perplexity benchmark

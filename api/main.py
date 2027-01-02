@@ -75,6 +75,12 @@ class AddKnowledgeRequest(BaseModel):
     tags: Optional[List[str]] = Field(None, description="Search tags")
 
 
+class IngestUrlRequest(BaseModel):
+    url: str = Field(..., description="HTTP/HTTPS URL to scrape, chunk, and index")
+    chunk_size: int = Field(600, ge=150, le=2000)
+    overlap: int = Field(120, ge=0, le=400)
+
+
 class TrainDomainRequest(BaseModel):
     mode: str = Field("dora", description="lora, dora, moe_lora, dpo, or grpo")
     epochs: int = Field(2, ge=1, le=20)
@@ -374,6 +380,22 @@ async def upload_domain_document(domain_id: str, file: UploadFile = File(...)):
             "filename": file.filename,
             "chunks_indexed": chunks_added,
         }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/domains/{domain_id}/ingest-url")
+async def ingest_domain_url(domain_id: str, request: IngestUrlRequest):
+    """Fetch a web page (prose + tables), chunk it, and index into domain RAG & vector.index."""
+    try:
+        rag = get_rag_engine()
+        report = rag.ingest_url(
+            domain_id=domain_id,
+            url=request.url,
+            chunk_size=request.chunk_size,
+            overlap=request.overlap,
+        )
+        return {"status": "ingested", **report}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -706,12 +728,14 @@ async def get_diagnostics_metrics():
             "moe_lora_hotswap_supported": True,
             "ties_dare_fusion_supported": True,
             "continual_replay_supported": True,
+            "dense_vector_rerank_supported": True,
         }
     return {
         "architecture": model_arch,
         "tokenizer_fidelity": tok_metrics,
         "domains_count": len(dm.domains),
         "rag_indexed_docs": {k: len(idx.docs) for k, idx in rag.indices.items()},
+        "vector_indices": rag.get_vector_status(),
         "domains": dm.list_domains(),
         "multi_tenant_serving": dm.get_serving_status(),
     }

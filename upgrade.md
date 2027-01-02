@@ -118,12 +118,12 @@ Now that the core OmniDomain foundation (GQA + SDPA, DoRA, Token-Level MoE-LoRA,
 
 ### Priority 3 — Retrieval, Agentic Verification & Conversation Memory
 
-#### Upgrade E: Dense Bi-Encoder Embeddings, Persistent Vector Index & Cross-Encoder Reranker
-- **Current Gap**: [src/rag_engine.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/rag_engine.py) uses BM25 + character n-gram TF-IDF rebuilt in memory on startup. Lexical/subword matching misses deep semantic paraphrases (e.g., *"myocardial infarction"* ↔ *"heart attack"*).
-- **What to Build**:
-  1. Integrate local dense bi-encoder embeddings (e.g. `bge-small-en-v1.5` / `all-MiniLM-L6-v2`) persisted in a **FAISS / HNSWlib** index (`domains/<id>/vector.index`) alongside BM25 in RRF.
-  2. Add a **Cross-Encoder Reranker** stage over the top-20 RRF candidates to select the top-3 highest-precision passages.
-  3. Add native **PDF table & layout parsing** (`pypdf` / `pdfplumber`) and **URL / Web Page Ingestion** (`POST /domains/{id}/ingest-url`).
+#### Upgrade E: Dense Bi-Encoder Embeddings, Persistent Vector Index & Cross-Encoder Reranker — ✅ Implemented
+- **Implemented (`src/vector_store.py`, `src/rag_engine.py`, `api/main.py`, `frontend/app.jsx`)**:
+  1. **Dense Bi-Encoder & Persistent `vector.index`**: Added `DenseBiEncoder` (supporting cached local HuggingFace `bge-small`/`MiniLM` encoders and an offline `semantic-lsa-v1` + concept-bridge dense projection) persisted into `domains/<id>/vector.index` via `PersistentVectorIndex` (FAISS / HNSWlib when installed, or zero-pickle float32 cosine index with SHA1 fingerprint cache hit verification).
+  2. **Stage-2 Cross-Encoder Reranker**: Added `CrossEncoderReranker` reranking the top-20 3-way RRF candidates (BM25 + char-TFIDF + dense vector) down to top-K precision passages with `rerank_score` and `dense_score`.
+  3. **Native PDF Table/Layout Extraction & URL Ingestion**: Upgraded `extract_text_from_bytes()` (supporting `pdfplumber` tables, `pypdf`, and a built-in native PDF stream extractor) and added `DomainRAGEngine.ingest_url()` + `POST /domains/{id}/ingest-url` scraping prose and HTML tables cleanly.
+- **Verification**: Verified in `tests/test_upgrade_e.py` covering paraphrase retrieval (`"heart attack blood thinner"` matching *"myocardial infarction anticoagulation"*), persistent `vector.index` disk reload cache hits, native PDF parsing, `ingest_url()` HTML/table extraction, and FastAPI endpoints.
 
 #### Upgrade F: Agentic Tool-Use & Deterministic Domain Verification
 - **Current Gap**: Inference generates single-pass responses without running domain-specific calculations or code checks.
