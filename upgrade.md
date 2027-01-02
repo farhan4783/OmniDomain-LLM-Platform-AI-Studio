@@ -125,12 +125,12 @@ Now that the core OmniDomain foundation (GQA + SDPA, DoRA, Token-Level MoE-LoRA,
   3. **Native PDF Table/Layout Extraction & URL Ingestion**: Upgraded `extract_text_from_bytes()` (supporting `pdfplumber` tables, `pypdf`, and a built-in native PDF stream extractor) and added `DomainRAGEngine.ingest_url()` + `POST /domains/{id}/ingest-url` scraping prose and HTML tables cleanly.
 - **Verification**: Verified in `tests/test_upgrade_e.py` covering paraphrase retrieval (`"heart attack blood thinner"` matching *"myocardial infarction anticoagulation"*), persistent `vector.index` disk reload cache hits, native PDF parsing, `ingest_url()` HTML/table extraction, and FastAPI endpoints.
 
-#### Upgrade F: Agentic Tool-Use & Deterministic Domain Verification
-- **Current Gap**: Inference generates single-pass responses without running domain-specific calculations or code checks.
-- **What to Build** (`src/agent_tools.py`):
-  - **Finance Sandbox**: Deterministic Python execution for DCF, WACC, Sharpe, and VaR calculations instead of approximate text math.
-  - **Medical Calculators & Interaction Checks**: Deterministic eGFR, anion gap, MAP, and contraindication lookups.
-  - **WebDev / Cybersecurity Verifiers**: AST syntax validation, JSON/YAML Sigma rule linting, and OWASP checklist verification before emitting the final response.
+#### Upgrade F: Agentic Tool-Use & Deterministic Domain Verification — ✅ Implemented
+- **Implemented (`src/agent_tools.py`, `src/inference.py`, `api/main.py`, `frontend/app.jsx`)**:
+  - **Finance Sandbox**: Added deterministic `calculate_dcf()`, `calculate_wacc()`, `calculate_sharpe_ratio()`, `calculate_var()`, and AST-whitelisted `safe_eval_math()`.
+  - **Medical Calculators & Interaction Checks**: Added CKD-EPI 2021 race-free `calculate_egfr()`, `calculate_anion_gap()` (with Figge albumin correction), `calculate_map()`, and clinical `check_drug_interactions()`.
+  - **WebDev / Cybersecurity Verifiers**: Added `verify_code_syntax()` (Python AST, JSON, YAML), `lint_sigma_rule()`, and `verify_owasp_checklist()`, integrated into `InferenceEngine` (`generate_grounded`, `stream_generate`), `GET /tools`, `POST /tools/execute`, and React Playground verification badges.
+- **Verification**: Verified in `tests/test_upgrade_f.py` across all finance, clinical, and code/security verifiers, hybrid inference tool enrichment, and FastAPI `/tools` + `/generate-text` + `/generate-stream` endpoints.
 
 #### Upgrade G: Multi-Turn Conversational Memory & Claim-Level Inline Citations
 - **Current Gap**: `/generate-text` and `/generate-stream` in [api/main.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/api/main.py) are stateless single-turn endpoints.

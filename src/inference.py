@@ -12,6 +12,7 @@ from config import ModelConfig, InferenceConfig, DataConfig
 from ai_engine import WebDevAIEngine
 from domain_manager import get_domain_manager
 from rag_engine import get_rag_engine
+from agent_tools import DomainToolAgent
 from speculative import (
     SpeculativeStats,
     speculative_generate,
@@ -36,6 +37,7 @@ class InferenceEngine:
         self.ai_engine = WebDevAIEngine(neural_model=self.model, tokenizer=self.tokenizer, device=self.device)
         self.domain_manager = get_domain_manager(model=self.model, device=self.device)
         self.rag_engine = get_rag_engine()
+        self.tool_agent = DomainToolAgent()
     
     @torch.no_grad()
     def generate(
@@ -121,6 +123,7 @@ class InferenceEngine:
         quantize_kv: bool = False,
         use_speculative: bool = False,
         speculative_gamma: int = 4,
+        run_tools: bool = True,
     ) -> Dict[str, Any]:
         """
         Generate domain-routed, RAG-grounded responses.
@@ -186,6 +189,16 @@ class InferenceEngine:
                     stats_dict = {"quantized_kv": quantize_kv, "speculative": False}
             if adapter_ctx.telemetry:
                 stats_dict.update(adapter_ctx.telemetry)
+            tool_results = (
+                self.tool_agent.verify_and_enrich(
+                    clean_prompt,
+                    response_text=text,
+                    primary_domain=primary_domain,
+                    detected_domains=detected_domains,
+                )
+                if run_tools
+                else []
+            )
             return {
                 "generated_text": text,
                 "domain_id": primary_domain,
@@ -193,6 +206,7 @@ class InferenceEngine:
                 "sources": sources,
                 "mode": "neural",
                 "stats": stats_dict,
+                "tool_results": tool_results,
             }
 
         # Hybrid RAG + Domain Synthesis
@@ -221,12 +235,26 @@ class InferenceEngine:
                     f"- **{h['title']}** (`{h['domain_id']}`)" for h in rag_hits
                 )
 
+        tool_results = (
+            self.tool_agent.verify_and_enrich(
+                clean_prompt,
+                response_text=text,
+                primary_domain=primary_domain,
+                detected_domains=detected_domains,
+            )
+            if run_tools
+            else []
+        )
+        if tool_results:
+            text += self.tool_agent.format_markdown_section(tool_results)
+
         return {
             "generated_text": text,
             "domain_id": primary_domain,
             "detected_domains": detected_domains,
             "sources": sources,
             "mode": "hybrid",
+            "tool_results": tool_results,
         }
 
     def stream_generate(
@@ -241,6 +269,7 @@ class InferenceEngine:
         quantize_kv: bool = False,
         use_speculative: bool = False,
         speculative_gamma: int = 4,
+        run_tools: bool = True,
     ) -> Iterator[Dict[str, Any]]:
         """Yield incremental streaming chunks for SSE endpoints."""
         if mode == "neural" and self.model is not None and self.tokenizer is not None:
@@ -295,6 +324,14 @@ class InferenceEngine:
                 if adapter_ctx.telemetry:
                     final_stats.update(adapter_ctx.telemetry)
                 yield {"type": "stats", "stats": final_stats}
+                if run_tools:
+                    t_res = self.tool_agent.verify_and_enrich(
+                        prompt.strip(),
+                        primary_domain=primary_domain,
+                        detected_domains=detected_domains,
+                    )
+                    if t_res:
+                        yield {"type": "tools", "tool_results": t_res}
             else:
                 token_iter = iter(self.model.stream_generate(
                     input_ids=input_ids,
@@ -319,6 +356,14 @@ class InferenceEngine:
                 if adapter_ctx.telemetry:
                     final_stats.update(adapter_ctx.telemetry)
                 yield {"type": "stats", "stats": final_stats}
+                if run_tools:
+                    t_res = self.tool_agent.verify_and_enrich(
+                        prompt.strip(),
+                        primary_domain=primary_domain,
+                        detected_domains=detected_domains,
+                    )
+                    if t_res:
+                        yield {"type": "tools", "tool_results": t_res}
 
             yield {"type": "done"}
             return
@@ -331,6 +376,7 @@ class InferenceEngine:
             top_k=top_k,
             top_p=top_p,
             mode=mode,
+            run_tools=run_tools,
         )
         yield {
             "type": "meta",
@@ -338,6 +384,8 @@ class InferenceEngine:
             "detected_domains": result["detected_domains"],
             "sources": result["sources"],
         }
+        if result.get("tool_results"):
+            yield {"type": "tools", "tool_results": result["tool_results"]}
         words = result["generated_text"].split(" ")
         chunk_size = 4
         for i in range(0, len(words), chunk_size):

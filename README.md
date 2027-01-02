@@ -26,6 +26,7 @@ machine_learning/
 │   ├── domain_router.py       # Semantic Multi-Domain Query Router
 │   ├── domain_manager.py      # Domain discovery, adapter hot-swapping & blending orchestrator
 │   ├── rag_engine.py          # 2-Stage Hybrid BM25 + Dense Vector RRF + Cross-Encoder Reranker RAG & URL/PDF ingest
+│   ├── agent_tools.py         # Deterministic Finance, Medical & Code/Sigma/OWASP Verification Tools
 │   ├── vector_store.py        # Dense Bi-Encoder, Persistent vector.index & Cross-Encoder Reranker
 │   ├── distiller.py           # Automated SFT/DPO/Eval dataset distillation from domain docs
 │   ├── quantizer.py           # Group-wise INT8/INT4 quantization & edge bundle exporter
@@ -68,7 +69,8 @@ machine_learning/
 │   ├── test_upgrade_b.py      # Speculative Decoding & INT8 KV-Cache compression tests
 │   ├── test_upgrade_c.py      # Thread-safe multi-tenant adapter routing & MoE-LoRA hot-swap tests
 │   ├── test_upgrade_d.py      # TIES-Merging, DARE adapter fusion & continual replay buffer tests
-│   └── test_upgrade_e.py      # Dense Bi-Encoder, persistent vector.index, Cross-Encoder & PDF/URL ingest tests
+│   ├── test_upgrade_e.py      # Dense Bi-Encoder, persistent vector.index, Cross-Encoder & PDF/URL ingest tests
+│   └── test_upgrade_f.py      # Deterministic Finance/Medical calculators & AST/Sigma/OWASP verifier tests
 ├── upgrade.md                 # Deep research survey & upgrade roadmap status
 └── requirements.txt
 ```
@@ -130,6 +132,7 @@ Navigate to **`http://localhost:8000`** to access the OmniDomain AI Studio!
 - `POST /generate-card` - Generate a RAG-grounded knowledge card (supports `domain_id: "auto"`)
 - `POST /generate-text` - Grounded RAG or neural text generation
 - `POST /generate-stream` - Real-time Server-Sent Events (SSE) token streaming
+- `GET /tools` & `POST /tools/execute` - Deterministic finance, clinical, and code/security verification tools
 - `POST /domains/batch-infer` - SGMV-style single-batch multi-tenant adapter inference
 - `GET /diagnostics/metrics` - Architecture, tokenizer fidelity, and RAG/adapter diagnostics
 

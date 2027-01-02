@@ -672,12 +672,13 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
   const [generatedText, setGeneratedText] = useState('');
   const [routeMeta, setRouteMeta] = useState(null);
   const [inferenceStats, setInferenceStats] = useState(null);
+  const [toolResults, setToolResults] = useState([]);
   const [error, setError] = useState(null);
 
   const presets = [
     { label: "Cross-Domain HIPAA API", text: "How do I build a HIPAA-compliant patient REST API secured against SQL injection and JWT attacks?" },
-    { label: "Medical DKA Protocol", text: "Explain the emergency management protocol for Diabetic Ketoacidosis (DKA) and potassium monitoring." },
-    { label: "Finance VaR vs CVaR", text: "Compare Parametric Value at Risk (VaR) vs Expected Shortfall (CVaR) under Basel III." },
+    { label: "Medical eGFR & DKA", text: "Calculate eGFR for a 58 year old female with creatinine 1.4 and check interaction between warfarin and aspirin." },
+    { label: "Finance WACC & VaR", text: "Calculate WACC with equity 600 debt 400 cost of equity 10% cost of debt 5% tax 20% and 95% VaR for portfolio $100000 volatility 2%." },
     { label: "React Code", text: "Complete this React hook:\n\nfunction useLocalStorage(key, initialValue) {" }
   ];
 
@@ -688,6 +689,7 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
     setGeneratedText('');
     setRouteMeta(null);
     setInferenceStats(null);
+    setToolResults([]);
 
     try {
       if (useStreaming) {
@@ -731,6 +733,8 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
               setGeneratedText(prev => prev + payload.content);
             } else if (payload.type === 'stats') {
               setInferenceStats(payload.stats);
+            } else if (payload.type === 'tools') {
+              setToolResults(payload.tool_results || []);
             }
           }
         }
@@ -765,6 +769,7 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
           sources: data.sources,
         });
         if (data.stats) setInferenceStats(data.stats);
+        if (data.tool_results) setToolResults(data.tool_results);
       }
     } catch (err) {
       setError(err.message || "Failed to generate text.");
@@ -913,6 +918,15 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
                   </span>
                 );
               })}
+              {toolResults && toolResults.map((t, i) => (
+                <span key={`tool-${i}`} className="card-badge" style={{
+                  background: t.status === 'verified' ? 'rgba(16, 185, 129, 0.16)' : 'rgba(245, 158, 11, 0.18)',
+                  color: t.status === 'verified' ? '#6ee7b7' : '#fbbf24',
+                  border: t.status === 'verified' ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(245, 158, 11, 0.4)'
+                }}>
+                  🛠️ {t.tool}: {t.summary}
+                </span>
+              ))}
             </div>
           )}
 

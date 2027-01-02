@@ -26,6 +26,7 @@ from evaluator import evaluate_tokenizer_fidelity, run_domain_benchmark
 from distiller import DomainDistiller
 from quantizer import export_portable_bundle
 from job_runner import get_job_manager
+from agent_tools import DomainToolAgent
 from inference import InferenceEngine
 from config import DataConfig, ModelConfig
 
@@ -132,6 +133,12 @@ class GenerateTextRequest(BaseModel):
     quantize_kv: bool = Field(False, description="Use INT8 KV-cache compression")
     use_speculative: bool = Field(False, description="Enable lossless Speculative Decoding")
     speculative_gamma: int = Field(4, ge=1, le=8, description="Draft lookahead tokens")
+    run_tools: bool = Field(True, description="Run deterministic domain calculators & verifiers")
+
+
+class ToolExecuteRequest(BaseModel):
+    tool_name: str = Field(..., description="Tool identifier from GET /tools")
+    params: Dict[str, Any] = Field(default_factory=dict, description="Structured tool parameters")
 
 
 class GenerateTextResponse(BaseModel):
@@ -142,6 +149,7 @@ class GenerateTextResponse(BaseModel):
     sources: Optional[List[Dict[str, Any]]] = None
     mode: Optional[str] = None
     stats: Optional[Dict[str, Any]] = None
+    tool_results: Optional[List[Dict[str, Any]]] = None
 
 
 class TopicInfo(BaseModel):
@@ -544,6 +552,7 @@ async def generate_text(request: GenerateTextRequest):
             quantize_kv=request.quantize_kv,
             use_speculative=request.use_speculative,
             speculative_gamma=request.speculative_gamma,
+            run_tools=request.run_tools,
         )
         return GenerateTextResponse(
             prompt=request.prompt,
@@ -553,6 +562,7 @@ async def generate_text(request: GenerateTextRequest):
             sources=result.get("sources"),
             mode=result.get("mode"),
             stats=result.get("stats"),
+            tool_results=result.get("tool_results"),
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -576,10 +586,28 @@ async def generate_stream(request: GenerateTextRequest):
             quantize_kv=request.quantize_kv,
             use_speculative=request.use_speculative,
             speculative_gamma=request.speculative_gamma,
+            run_tools=request.run_tools,
         ):
             yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.get("/tools")
+async def list_domain_tools():
+    """List deterministic finance, medical, and code/security verification tools."""
+    agent = inference_engine.tool_agent if inference_engine else DomainToolAgent()
+    return {"tools": agent.list_tools()}
+
+
+@app.post("/tools/execute")
+async def execute_domain_tool(request: ToolExecuteRequest):
+    """Execute a deterministic domain calculator or code/Sigma/OWASP verifier directly."""
+    agent = inference_engine.tool_agent if inference_engine else DomainToolAgent()
+    try:
+        return agent.execute_tool(request.tool_name, request.params)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/domains/batch-infer")
@@ -729,6 +757,7 @@ async def get_diagnostics_metrics():
             "ties_dare_fusion_supported": True,
             "continual_replay_supported": True,
             "dense_vector_rerank_supported": True,
+            "agentic_tools_supported": True,
         }
     return {
         "architecture": model_arch,
