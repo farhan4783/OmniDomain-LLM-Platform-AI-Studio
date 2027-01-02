@@ -1527,8 +1527,8 @@ function DiagnosticsView({ backendStatus, modelInfo }) {
             ))}
           </select>
           <button className="btn-secondary" onClick={handleBenchmark}>Run Domain Benchmark</button>
-          <button className="btn-secondary" onClick={() => handleExport(8)}>Export INT8 Edge Bundle</button>
-          <button className="btn-secondary" onClick={() => handleExport(4)}>Export INT4 Edge Bundle</button>
+          <button className="btn-secondary" onClick={() => handleExport(8)}>Export INT8 + GGUF Bundle</button>
+          <button className="btn-secondary" onClick={() => handleExport(4)}>Export INT4 + GGUF Bundle</button>
         </div>
         {benchResult && (
           <div style={{ padding: '1rem', borderRadius: '10px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-subtle)', marginBottom: '0.75rem', fontSize: '0.85rem' }}>
@@ -1539,6 +1539,7 @@ function DiagnosticsView({ backendStatus, modelInfo }) {
         {exportResult?.manifest && (
           <div style={{ padding: '1rem', borderRadius: '10px', background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.35)', fontSize: '0.85rem', color: '#6ee7b7' }}>
             Exported INT{exportResult.manifest.quantization_bits} bundle ({exportResult.manifest.original_mb} MB → <strong>{exportResult.manifest.quantized_mb} MB</strong>, {exportResult.manifest.compression_ratio}x compression) at <code>{exportResult.manifest.bundle_dir}</code>
+            {exportResult.manifest.gguf ? ` · GGUF v3: ${exportResult.manifest.gguf.size_mb} MB (${exportResult.manifest.gguf.tensor_count} tensors)` : ''}
           </div>
         )}
       </div>

@@ -31,7 +31,7 @@ machine_learning/
 │   ├── conversation_memory.py # Multi-turn Session Memory & Claim-Level Inline Citation Linker
 │   ├── guardrails.py          # PII/PHI Redaction, Confidence Gate, RBAC Auth & Hash-Chained Audit Log
 │   ├── distiller.py           # Automated SFT/DPO/Eval dataset distillation from domain docs
-│   ├── quantizer.py           # Group-wise INT8/INT4 quantization & edge bundle exporter
+│   ├── quantizer.py           # Group-wise INT8/INT4, GGUF v3 & ONNX/ExportedProgram edge bundle exporter
 │   ├── job_runner.py          # Background training & alignment job manager
 │   ├── universal_card_generator.py # Schema-driven RAG-grounded knowledge card generator
 │   ├── train_domain.py        # Universal domain SFT + LoRA/DoRA/MoE-LoRA training CLI
@@ -60,7 +60,9 @@ machine_learning/
 │   ├── index.html             # HTML5 shell with Google Fonts & Lucide icons
 │   ├── app.jsx                # Interactive React studio with Auto-Route, SSE, Studio & Benchmarks
 │   ├── style.css              # Glassmorphism dark mode design system
-│   └── package.json           # React frontend metadata
+│   ├── package.json           # React frontend metadata
+├── webdev_app/                # OmniDomain Flutter Mobile/Desktop Client (SSE Chat, Domains, Cards, Offline INT4/GGUF)
+│   └── lib/                   # Dart models, SSE API client, offline bundle loader & Material 3 screens
 ├── tests/                     # Pytest test suite
 │   ├── test_model.py          # Model architecture & generation tests
 │   ├── test_tokenizer.py      # Tokenizer & whitespace preservation tests
@@ -74,7 +76,8 @@ machine_learning/
 │   ├── test_upgrade_e.py      # Dense Bi-Encoder, persistent vector.index, Cross-Encoder & PDF/URL ingest tests
 │   ├── test_upgrade_f.py      # Deterministic Finance/Medical calculators & AST/Sigma/OWASP verifier tests
 │   ├── test_upgrade_g.py      # Multi-turn conversation memory summarization & inline [1],[2] citations tests
-│   └── test_upgrade_h.py      # PII/PHI redaction, Confidence Gate refusal, RBAC 401/403 & audit trail tests
+│   ├── test_upgrade_h.py      # PII/PHI redaction, Confidence Gate refusal, RBAC 401/403 & audit trail tests
+│   └── test_upgrade_i.py      # GGUF v3 (F16/Q4_0), ONNX/pt2 ExportedProgram & Flutter client contract tests
 ├── upgrade.md                 # Deep research survey & upgrade roadmap status
 └── requirements.txt
 ```

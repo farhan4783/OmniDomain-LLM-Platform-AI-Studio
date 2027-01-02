@@ -111,6 +111,7 @@ class FuseAdaptersRequest(BaseModel):
 
 class ExportBundleRequest(BaseModel):
     bits: int = Field(8, description="Quantization bit width: 8 or 4")
+    export_formats: Optional[List[str]] = Field(None, description="Formats: pt, gguf, onnx")
 
 
 class GenerateBatchRequest(BaseModel):
@@ -588,6 +589,7 @@ async def export_domain_bundle(domain_id: str, request: ExportBundleRequest, htt
             tokenizer_dir=DataConfig.tokenizer_dir,
             output_dir=DataConfig.base_dir / "exports",
             bits=request.bits,
+            export_formats=request.export_formats,
         )
         return {"status": "exported", "manifest": manifest}
     except Exception as e:
@@ -955,6 +957,7 @@ async def get_diagnostics_metrics():
             "pii_redaction_supported": True,
             "confidence_gate_supported": True,
             "rbac_audit_supported": True,
+            "gguf_onnx_export_supported": True,
         }
     chain_valid, audit_count = get_audit_logger().verify_chain()
     return {
