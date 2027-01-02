@@ -54,7 +54,8 @@ class DataPreprocessor:
             text = item.get('text', '')
             code_examples = item.get('code_examples', [])
             topic = item.get('topic', 'General')
-            
+            cleaned_text = ''
+
             # Clean text
             if text:
                 cleaned_text = self.clean_text(text)

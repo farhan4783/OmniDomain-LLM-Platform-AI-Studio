@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
 import torch
 
-from lora import apply_lora_to_model, load_lora_state_dict, blend_lora_state_dicts
+from lora import blend_lora_state_dicts
 from adapter_serving import (
     install_multi_tenant_adapters,
     load_adapter_into_multi_tenant_bank,

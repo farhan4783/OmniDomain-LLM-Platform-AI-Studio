@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 from typing import List, Dict, Tuple, Optional
-from collections import Counter, defaultdict
+from collections import Counter
 import pickle
 
 
@@ -98,7 +98,6 @@ class WebDevTokenizer:
     ) -> Dict[Tuple[str, ...], int]:
         """Merge the most frequent pair in vocabulary"""
         new_word_freqs = {}
-        bigram = ' '.join(pair)
         replacement = ''.join(pair)
         
         for word, freq in word_freqs.items():
@@ -227,7 +226,7 @@ class WebDevTokenizer:
             pairs = self._get_stats(word_freqs)
             if not pairs:
                 break
-            best_pair = max(pairs, key=pairs.get)
+            best_pair = max(pairs, key=lambda p: pairs[p])
             word_freqs = self._merge_pair(best_pair, word_freqs)
             merged_token = ''.join(best_pair)
             if merged_token not in self.vocab:

@@ -67,7 +67,7 @@ class SelfDraftModel(nn.Module):
         use_cache: bool = False,
         quantize_kv: bool = False,
     ):
-        batch_size, seq_len = input_ids.shape
+        _, seq_len = input_ids.shape
         device = input_ids.device
 
         x = self.target.token_embedding(input_ids) * math.sqrt(self.target.d_model)

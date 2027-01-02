@@ -26,6 +26,10 @@ class QuantizedLinear(nn.Module):
     dequantizes on the fly during forward pass.
     """
 
+    bias: Optional[torch.Tensor]
+    qweight: torch.Tensor
+    scales: torch.Tensor
+
     def __init__(self, linear: nn.Linear, bits: int = 8, group_size: int = 64):
         super().__init__()
         if bits not in (4, 8):
@@ -87,13 +91,14 @@ class QuantizedLinear(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         weight = self.dequantize_weight(dtype=x.dtype)
-        return F.linear(x, weight, self.bias.to(x.dtype) if self.bias is not None else None)
+        bias = self.bias.to(x.dtype) if self.bias is not None else None
+        return F.linear(x, weight, bias)
 
 
 def quantize_model(model: nn.Module, bits: int = 8, group_size: int = 64, skip_modules=("lm_head",)) -> int:
     """Replace nn.Linear layers (except lm_head/routers) with QuantizedLinear."""
     replaced = 0
-    for name, module in model.named_modules():
+    for _name, module in model.named_modules():
         for child_name, child in list(module.named_children()):
             if child_name in skip_modules or "router" in child_name:
                 continue
@@ -190,7 +195,7 @@ def export_gguf(
     }
 
     state = model.state_dict()
-    tensor_records: List[Tuple[str, Tuple[int, ...], int, bytes]] = []
+    tensor_records: List[Tuple[str, Tuple[int, ...], int, bytes, int]] = []
     offset = 0
 
     for name, tensor in state.items():
@@ -219,12 +224,12 @@ def export_gguf(
         pad_len = (alignment - (len(payload) % alignment)) % alignment
         if pad_len > 0:
             payload = payload + (b"\x00" * pad_len)
-        tensor_records.append((name, shape, ggml_type, payload, offset))  # type: ignore[misc]
+        tensor_records.append((name, shape, ggml_type, payload, offset))
         offset += len(payload)
 
     kv_bytes = b"".join(_pack_gguf_kv(k, v) for k, v in metadata.items())
     info_chunks: List[bytes] = []
-    for name, shape, ggml_type, _, rel_offset in tensor_records:  # type: ignore[misc]
+    for name, shape, ggml_type, _, rel_offset in tensor_records:
         ggml_dims = tuple(reversed(shape)) if shape else (1,)
         info = _pack_gguf_string(name) + struct.pack("<I", len(ggml_dims))
         for d in ggml_dims:
@@ -243,7 +248,7 @@ def export_gguf(
         f.write(header)
         if header_pad > 0:
             f.write(b"\x00" * header_pad)
-        for _, _, _, payload, _ in tensor_records:  # type: ignore[misc]
+        for _, _, _, payload, _ in tensor_records:
             f.write(payload)
 
     return {

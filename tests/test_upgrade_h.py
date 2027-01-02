@@ -16,15 +16,12 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from guardrails import (
     AuditLogger,
-    ConfidenceGate,
     PIIRedactor,
-    RBACManager,
     get_confidence_gate,
     get_rbac_manager,
 )
 from rag_engine import DomainRAGEngine
 from distiller import DomainDistiller
-from replay_buffer import ReplayBufferManager
 from conversation_memory import ConversationMemoryManager
 from inference import InferenceEngine
 

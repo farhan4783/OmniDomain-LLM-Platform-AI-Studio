@@ -3,8 +3,7 @@ Comprehensive Web Development Knowledge Base
 Contains curated, production-grade knowledge, syntax guides, code examples, best practices, and architecture patterns.
 """
 
-from typing import Dict, List, Optional, Any
-import re
+from typing import Dict, Optional, Any
 
 WEBDEV_KNOWLEDGE: Dict[str, Dict[str, Any]] = {
     # -------------------------------------------------------------

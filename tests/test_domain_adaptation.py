@@ -2,18 +2,15 @@
 Unit tests for the Universal Multi-Domain AI Platform & LoRA Adaptation Engine
 """
 
-import pytest
-import torch
-import torch.nn as nn
 from pathlib import Path
 import sys
+import torch
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from model import WebDevLLM
-from tokenizer import WebDevTokenizer
-from lora import apply_lora_to_model, get_lora_state_dict, load_lora_state_dict, LoRALinear
-from domain_manager import DomainManager, get_domain_manager
+from lora import apply_lora_to_model, get_lora_state_dict, load_lora_state_dict
+from domain_manager import DomainManager
 from universal_card_generator import UniversalCardGenerator
 
 

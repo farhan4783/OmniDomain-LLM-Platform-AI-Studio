@@ -37,13 +37,14 @@ def test_int8_kv_cache_compression_and_accuracy():
     with torch.no_grad():
         logits_fp, cache_fp = model(prompt, use_cache=True, quantize_kv=False)
         logits_q, cache_q = model(prompt, use_cache=True, quantize_kv=True)
+        assert torch.allclose(logits_fp, logits_q, atol=0.1)
 
         assert isinstance(cache_q[0], QuantizedKVCache)
         fp_bytes = kv_cache_memory_bytes(cache_fp)
         q_bytes = kv_cache_memory_bytes(cache_q)
         assert q_bytes < fp_bytes * 0.45
 
-        step_fp, cache_fp2 = model(next_tok, kv_caches=cache_fp, start_pos=16, use_cache=True, quantize_kv=False)
+        step_fp, _cache_fp2 = model(next_tok, kv_caches=cache_fp, start_pos=16, use_cache=True, quantize_kv=False)
         step_q, cache_q2 = model(next_tok, kv_caches=cache_q, start_pos=16, use_cache=True, quantize_kv=True)
 
         assert torch.allclose(step_fp, step_q, atol=0.05)

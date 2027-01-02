@@ -9,8 +9,6 @@ from pathlib import Path
 import json
 import time
 from typing import List, Dict
-from tqdm import tqdm
-import re
 
 
 class WebDevDataCollector:
@@ -115,8 +113,9 @@ class WebDevDataCollector:
             links = soup.find_all('a', href=True)
             
             for link in links:
-                href = link['href']
-                
+                raw_href = link.get('href')
+                href = raw_href if isinstance(raw_href, str) else " ".join(raw_href or [])
+
                 # Only collect MDN docs links
                 if href.startswith('/en-US/docs/Web/'):
                     link_url = self.sources['mdn']['base_url'] + href
@@ -153,7 +152,7 @@ class WebDevDataCollector:
             sys.path.append(str(Path(__file__).parent.parent / "src"))
             from knowledge_base import WEBDEV_KNOWLEDGE
             
-            for key, data in WEBDEV_KNOWLEDGE.items():
+            for _key, data in WEBDEV_KNOWLEDGE.items():
                 # 1. Core concept documentation
                 self.collected_data.append({
                     'source': 'WebDevKnowledgeBase',

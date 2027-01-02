@@ -10,7 +10,6 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from model import WebDevLLM, MultiHeadAttention, TransformerBlock, precompute_freqs_cis
-from config import ModelConfig
 
 
 def test_model_initialization():
@@ -97,8 +96,9 @@ def test_transformer_block():
     freqs_cis = precompute_freqs_cis(dim=d_model // n_heads, end=seq_len)
     
     output, new_kv = block(x, freqs_cis)
-    
+
     assert output.shape == x.shape
+    assert len(new_kv) == 2
 
 
 if __name__ == "__main__":

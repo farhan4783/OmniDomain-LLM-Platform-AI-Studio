@@ -9,7 +9,6 @@ from torch.utils.data.distributed import DistributedSampler
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
 import json
-import random
 from tqdm import tqdm
 
 
@@ -259,6 +258,9 @@ class WebDevDataModule:
     
     def train_dataloader(self) -> DataLoader:
         """Get training dataloader"""
+        if self.train_dataset is None:
+            self.setup()
+        assert self.train_dataset is not None
         if self.distributed:
             self.train_sampler = DistributedSampler(self.train_dataset, shuffle=True)
             shuffle = False
@@ -277,6 +279,9 @@ class WebDevDataModule:
     
     def val_dataloader(self) -> DataLoader:
         """Get validation dataloader"""
+        if self.val_dataset is None:
+            self.setup()
+        assert self.val_dataset is not None
         return DataLoader(
             self.val_dataset,
             batch_size=self.batch_size,

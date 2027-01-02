@@ -19,6 +19,13 @@ from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 
+def _sparse_to_float32(mat: Any) -> np.ndarray:
+    to_arr = getattr(mat, "toarray", None)
+    if callable(to_arr):
+        return np.asarray(to_arr(), dtype=np.float32)
+    return np.asarray(mat, dtype=np.float32)
+
+
 # Bidirectional clinical, legal, financial, cybersecurity & engineering synonym/paraphrase bridges
 SEMANTIC_CONCEPT_BRIDGES: Tuple[Tuple[str, ...], ...] = (
     ("myocardial infarction", "heart attack", "acute coronary syndrome", "stemi", "cardiac ischemia"),
@@ -156,9 +163,9 @@ class DenseBiEncoder:
         if n_comp >= 2 and n_feats >= 3:
             self.svd = TruncatedSVD(n_components=n_comp, random_state=42)
             reduced = self.svd.fit_transform(tfidf).astype(np.float32)
-            self.svd_components = self.svd.components_.astype(np.float32)
+            self.svd_components = np.asarray(self.svd.components_, dtype=np.float32)
         else:
-            dense_raw = tfidf.toarray().astype(np.float32)
+            dense_raw = _sparse_to_float32(tfidf)
             if n_feats < self.target_dim:
                 pad = np.zeros((n_docs, self.target_dim - n_feats), dtype=np.float32)
                 reduced = np.hstack([dense_raw, pad])
@@ -167,8 +174,10 @@ class DenseBiEncoder:
                 reduced = dense_raw[:, : self.target_dim]
                 self.svd_components = np.eye(self.target_dim, n_feats, dtype=np.float32)
 
-        self.vocab = {k: int(v) for k, v in self.vectorizer.vocabulary_.items()}
-        self.idf = self.vectorizer.idf_.astype(np.float32)
+        vocab_map = self.vectorizer.vocabulary_ or {}
+        self.vocab = {str(k): int(v) for k, v in vocab_map.items()}
+        idf_arr = getattr(self.vectorizer, "idf_", None)
+        self.idf = np.asarray(idf_arr, dtype=np.float32) if idf_arr is not None else None
         self.dim = int(reduced.shape[1])
         return self._l2_normalize(reduced)
 
@@ -182,11 +191,13 @@ class DenseBiEncoder:
             expanded = [expand_semantic_text(q) for q in queries]
             q_tfidf = self.vectorizer.transform(expanded)
             if self.svd is not None:
-                proj = self.svd.transform(q_tfidf).astype(np.float32)
+                proj = np.asarray(self.svd.transform(q_tfidf), dtype=np.float32)
             elif self.svd_components is not None:
-                proj = (q_tfidf.toarray().astype(np.float32) @ self.svd_components.T)
+                dense_q = _sparse_to_float32(q_tfidf)
+                proj = dense_q @ self.svd_components.T
             else:
-                proj = q_tfidf.toarray().astype(np.float32)[:, : self.dim]
+                dense_q = _sparse_to_float32(q_tfidf)
+                proj = dense_q[:, : self.dim]
             return self._l2_normalize(proj)
         return np.zeros((len(queries), max(1, self.dim)), dtype=np.float32)
 

@@ -50,7 +50,9 @@ class DomainSFTDataset(Dataset):
         max_length: int = 512,
         samples: Optional[List[Dict[str, Any]]] = None,
     ):
-        self.tokenizer = tokenizer
+        if tokenizer is None:
+            raise ValueError("tokenizer is required for DomainSFTDataset")
+        self.tokenizer: WebDevTokenizer = tokenizer
         self.max_length = max_length
         self.samples = list(samples) if samples is not None else self._load_data(Path(data_path) if data_path else Path("."))
 
@@ -298,11 +300,10 @@ def train_domain(
     total_count = sum(p.numel() for p in model.parameters())
 
     # 4. Prepare Dataset, Mix Continual Learning Replay Buffer & Optional Validation Split
-    if data_path is None:
-        data_path = domains_dir / "train.jsonl"
+    resolved_data_path = Path(data_path) if data_path is not None else (domains_dir / "train.jsonl")
 
     raw_dataset = DomainSFTDataset(
-        Path(data_path), tokenizer=tokenizer, max_length=max_seq_length
+        resolved_data_path, tokenizer=tokenizer, max_length=max_seq_length
     )
     replay_mgr = ReplayBufferManager(domains_dir=root_domains_dir)
     mixed_samples, replay_stats = replay_mgr.build_continual_dataset(

@@ -10,12 +10,11 @@ Supports:
 """
 
 import argparse
-import json
 import math
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, cast
 import torch
 import torch.distributed as dist
 import torch.nn as nn
@@ -66,21 +65,21 @@ class Trainer:
         model: WebDevLLM,
         tokenizer: WebDevTokenizer,
         data_module: WebDevDataModule,
-        config: TrainingConfig,
+        config: Any,
         device: str = "cuda",
         is_distributed: bool = False,
         rank: int = 0,
         local_rank: int = 0,
         total_steps_override: Optional[int] = None,
     ):
-        self.raw_model = model.to(device)
+        self.raw_model: nn.Module = model.to(device)
         self.is_distributed = is_distributed
         self.rank = rank
         self.is_main_process = rank == 0
 
         if getattr(config, "use_compile", False) and hasattr(torch, "compile"):
             try:
-                self.raw_model = torch.compile(self.raw_model)
+                self.raw_model = cast(nn.Module, torch.compile(self.raw_model))
                 if self.is_main_process:
                     print("Enabled torch.compile() graph optimization.")
             except Exception as exc:
@@ -88,10 +87,10 @@ class Trainer:
                     print(f"torch.compile notice: {exc}")
 
         if is_distributed:
-            ddp_kwargs = {"device_ids": [local_rank]} if "cuda" in device else {}
-            self.model = DDP(self.raw_model, **ddp_kwargs)
+            device_ids = [local_rank] if "cuda" in device else None
+            self.model: nn.Module = DDP(self.raw_model, device_ids=device_ids)
         else:
-            self.model = self.raw_model
+            self.model: nn.Module = self.raw_model
 
         self.tokenizer = tokenizer
         self.data_module = data_module
@@ -301,7 +300,7 @@ class Trainer:
 
     def _unwrap_model(self) -> WebDevLLM:
         m = self.raw_model
-        return getattr(m, "_orig_mod", m)
+        return cast(WebDevLLM, getattr(m, "_orig_mod", m))
 
     @torch.no_grad()
     def generate_sample(self):
@@ -418,7 +417,7 @@ def main(
     """Main pretraining entry point (backward compatible with test_train.py)."""
     torch.manual_seed(SystemConfig.seed)
     setup_directories()
-    is_ddp, rank, local_rank, world_size, device = _setup_ddp()
+    is_ddp, rank, local_rank, _world_size, device = _setup_ddp()
 
     if preset:
         apply_model_preset(preset)
@@ -443,9 +442,11 @@ def main(
             )
             tokenizer.train(texts, verbose=True, fast=True)
             tokenizer.save(tokenizer_path)
-        if is_ddp:
-            dist.barrier()
-        if rank != 0:
+            if is_ddp:
+                dist.barrier()
+        else:
+            if is_ddp:
+                dist.barrier()
             tokenizer = WebDevTokenizer.load(tokenizer_path)
 
     ModelConfig.vocab_size = len(tokenizer)

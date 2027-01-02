@@ -198,7 +198,9 @@ class WebDevLLM(nn.Module):
     Modern Universal Language Model Backbone
     Features RMSNorm, RoPE, SwiGLU, Grouped-Query Attention (GQA), SDPA, and KV Caching
     """
-    
+
+    freqs_cis_real: torch.Tensor
+
     def __init__(
         self,
         vocab_size: int,
@@ -277,9 +279,21 @@ class WebDevLLM(nn.Module):
         attention_mask: Optional[torch.Tensor] = None,
         kv_caches: Optional[List[KVCacheEntry]] = None,
         start_pos: int = 0,
-        use_cache: Literal[True] = True,
+        *,
+        use_cache: Literal[True],
         quantize_kv: bool = False,
     ) -> Tuple[torch.Tensor, List[KVCacheEntry]]: ...
+
+    @overload
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        kv_caches: Optional[List[KVCacheEntry]] = None,
+        start_pos: int = 0,
+        use_cache: bool = False,
+        quantize_kv: bool = False,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor, List[KVCacheEntry]]]: ...
 
     def forward(
         self,
@@ -290,7 +304,7 @@ class WebDevLLM(nn.Module):
         use_cache: bool = False,
         quantize_kv: bool = False,
     ) -> Union[torch.Tensor, Tuple[torch.Tensor, List[KVCacheEntry]]]:
-        batch_size, seq_len = input_ids.shape
+        _, seq_len = input_ids.shape
         device = input_ids.device
         
         x = self.token_embedding(input_ids) * math.sqrt(self.d_model)

@@ -266,7 +266,6 @@ def dare_ties_merge_tensors(
 
 def _factorize_delta_svd(delta: torch.Tensor, target_rank: int) -> Tuple[torch.Tensor, torch.Tensor]:
     """Factorize a merged (in_features, out_features) LoRA delta back into (lora_A, lora_B)."""
-    in_dim, out_dim = delta.shape
     u, s, vh = torch.linalg.svd(delta.float(), full_matrices=False)
     usable = min(target_rank, s.numel())
     root_s = torch.sqrt(s[:usable].clamp(min=0.0))
@@ -353,7 +352,9 @@ def ties_dare_merge_state_dicts(
             continue
         if "lora_magnitude" in key:
             w_sum = sum(active_weights)
-            acc = sum(t * (w / w_sum) for t, w in zip(active_tensors, active_weights))
+            acc = active_tensors[0] * (active_weights[0] / w_sum)
+            for t, w in zip(active_tensors[1:], active_weights[1:]):
+                acc = acc + t * (w / w_sum)
             merged[key] = acc
         else:
             key_seed = None if seed is None else int(seed) + k_idx * 31

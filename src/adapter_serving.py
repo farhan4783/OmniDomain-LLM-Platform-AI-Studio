@@ -12,7 +12,6 @@ Upgrade C (Priority 2) from upgrade.md:
 from contextlib import contextmanager
 import contextvars
 from dataclasses import dataclass, field
-import math
 from typing import Dict, List, Optional, Any
 import torch
 import torch.nn as nn

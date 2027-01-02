@@ -703,11 +703,12 @@ async def generate_text(request: GenerateTextRequest):
 @app.post("/generate-stream")
 async def generate_stream(request: GenerateTextRequest):
     """Stream generated tokens in real time using Server-Sent Events (SSE)."""
-    if inference_engine is None:
+    engine = inference_engine
+    if engine is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
 
     def event_stream():
-        for chunk in inference_engine.stream_generate(
+        for chunk in engine.stream_generate(
             prompt=request.prompt,
             domain_id=request.domain_id,
             max_length=request.max_length,

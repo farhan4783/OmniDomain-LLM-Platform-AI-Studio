@@ -21,11 +21,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from model import WebDevLLM
 from tokenizer import WebDevTokenizer
 from moe_lora import apply_moe_lora_to_model, collect_moe_aux_loss, get_moe_state_dict
-from train_dpo import DPODataset, compute_sequence_logps, compute_dpo_loss, compute_grpo_loss
+from train_dpo import DPODataset, compute_dpo_loss, compute_grpo_loss
 from rag_engine import DomainRAGEngine, chunk_text
 from distiller import DomainDistiller
 from evaluator import evaluate_python_syntax, evaluate_tokenizer_fidelity, run_domain_benchmark
-from quantizer import QuantizedLinear, quantize_model, estimate_weight_memory_bytes, export_portable_bundle
+from quantizer import quantize_model, estimate_weight_memory_bytes, export_portable_bundle
 from job_runner import TrainingJobManager
 
 

@@ -3,11 +3,9 @@ WebDev AI Synthesis & Intelligence Engine
 Combines domain knowledge, neural transformer generation, and structured instruction templates to deliver accurate web development assistance.
 """
 
-import torch
-from typing import Dict, List, Optional, Any
-from pathlib import Path
+from typing import Dict, Any
 
-from knowledge_base import WEBDEV_KNOWLEDGE, find_knowledge_topic
+from knowledge_base import find_knowledge_topic
 
 
 class WebDevAIEngine:

@@ -4,10 +4,7 @@ Generates structured, schema-compliant knowledge cards for any vertical field
 (Healthcare, Legal, Finance, Cybersecurity, EdTech, WebDev, etc.).
 """
 
-import json
-from pathlib import Path
 from typing import List, Dict, Optional, Any
-import torch
 
 from domain_manager import get_domain_manager, DomainManager
 from rag_engine import get_rag_engine, DomainRAGEngine
@@ -226,8 +223,8 @@ class UniversalCardGenerator:
         code_examples = []
 
         for sec in sections_def:
-            sec_id = sec.get("id")
-            sec_title = sec.get("title", sec_id.title())
+            sec_id = str(sec.get("id") or f"section_{len(markdown_sections)}")
+            sec_title = str(sec.get("title") or sec_id.title())
             val = kb_entry.get(sec_id)
             
             if not val:
@@ -278,8 +275,8 @@ class UniversalCardGenerator:
             markdown_sections.append(f"> 🔀 **Cross-Domain Blend Active**: {blend_summary}")
 
         for i, sec in enumerate(sections_def):
-            sec_id = sec.get("id")
-            sec_title = sec.get("title", sec_id.title())
+            sec_id = str(sec.get("id") or f"section_{i}")
+            sec_title = str(sec.get("title") or sec_id.title())
             sec_type = sec.get("type", "markdown")
 
             if i == 0 and rag_hits:
