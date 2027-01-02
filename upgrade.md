@@ -142,12 +142,12 @@ Now that the core OmniDomain foundation (GQA + SDPA, DoRA, Token-Level MoE-LoRA,
 
 ### Priority 4 — Production Guardrails, Edge Export & Flutter Client
 
-#### Upgrade H: Enterprise Safety Guardrails, PII/PHI Redaction & RBAC
-- **Current Gap**: Sensitive domains (Healthcare HIPAA, Legal privilege, Finance compliance) have no PII scrubbing, refusal thresholds, or endpoint access control.
-- **What to Build**:
-  1. **PII/PHI Redaction Middleware**: Automatically mask SSNs, emails, phone numbers, and MRNs before saving logs or training datasets.
-  2. **Groundedness / Confidence Gate**: Flag or refuse speculative answers when max RRF retrieval score falls below a configurable safety threshold in `medical` / `legal`.
-  3. **API Key / RBAC Auth & Audit Trail**: Protect `/train`, `/upload`, `/create`, and `/export` routes with role checks and immutable audit logs.
+#### Upgrade H: Enterprise Safety Guardrails, PII/PHI Redaction & RBAC — ✅ Implemented
+- **Implemented (`src/guardrails.py`, `src/rag_engine.py`, `src/distiller.py`, `src/replay_buffer.py`, `src/conversation_memory.py`, `src/inference.py`, `api/main.py`, `frontend/app.jsx`)**:
+  1. **PII/PHI Redaction Middleware**: Added `PIIRedactor` automatically masking SSNs, emails, phone numbers, MRNs, credit cards, and API tokens before persisting RAG entries (`knowledge.json`), distilled SFT/DPO/eval splits, replay buffers, multi-turn conversation logs, and audit logs (`POST /security/redact`).
+  2. **Groundedness / Confidence Gate**: Added configurable `ConfidenceGate` evaluating max RRF retrieval score in sensitive domains (`medical` >= 2.5, `legal` >= 2.5) inside `InferenceEngine` to refuse or flag speculative answers when grounded evidence is insufficient.
+  3. **API Key / RBAC Auth & Immutable Audit Trail**: Added `RBACManager` (`viewer < editor < admin`) protecting `/domains/create`, `/domains/{id}/upload`, `/domains/{id}/ingest-url`, `/domains/{id}/distill`, `/domains/{id}/train`, `/domains/{id}/export`, `/domains/fuse`, `/security/audit-logs`, and `/security/thresholds` alongside SHA-256 hash-chained `AuditLogger` (`verify_chain()`).
+- **Verification**: Verified in `tests/test_upgrade_h.py` covering PII/PHI scrubbing across datasets & logs, sensitive-domain Confidence Gate refusal vs grounded allowance, RBAC 401/403/200 enforcement, and cryptographic audit chain tamper detection.
 
 #### Upgrade I: ONNX / GGUF Export & Flutter Mobile/Desktop App (`webdev_app/`)
 - **Current Gap**: [webdev_app/](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/webdev_app/README.md) is currently a starter Flutter scaffold not yet wired to the OmniDomain API or quantized bundles from [src/quantizer.py](file:///c:/Users/Acer/Desktop/Dekstop/Work/ML/machine_learning/src/quantizer.py).

@@ -697,6 +697,7 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
   const [turnsCount, setTurnsCount] = useState(0);
   const [historySummary, setHistorySummary] = useState('');
   const [highlightedSourceIdx, setHighlightedSourceIdx] = useState(null);
+  const [guardrailsInfo, setGuardrailsInfo] = useState(null);
   const [error, setError] = useState(null);
 
   const presets = [
@@ -716,6 +717,7 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
     setGeneratedText('');
     setCitations([]);
     setHighlightedSourceIdx(null);
+    setGuardrailsInfo(null);
   };
 
   const handleGenerateText = async () => {
@@ -728,6 +730,7 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
     setToolResults([]);
     setCitations([]);
     setHighlightedSourceIdx(null);
+    setGuardrailsInfo(null);
 
     try {
       if (useStreaming) {
@@ -777,6 +780,8 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
               setInferenceStats(payload.stats);
             } else if (payload.type === 'tools') {
               setToolResults(payload.tool_results || []);
+            } else if (payload.type === 'guardrails') {
+              setGuardrailsInfo(payload.guardrails || null);
             } else if (payload.type === 'citations') {
               setCitations(payload.citations || []);
             } else if (payload.type === 'session') {
@@ -820,6 +825,7 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
         if (data.stats) setInferenceStats(data.stats);
         if (data.tool_results) setToolResults(data.tool_results);
         if (data.citations) setCitations(data.citations);
+        if (data.guardrails) setGuardrailsInfo(data.guardrails);
         if (data.turns_count !== undefined && data.turns_count !== null) setTurnsCount(data.turns_count);
         if (data.history_summary) setHistorySummary(data.history_summary);
       }
@@ -993,6 +999,20 @@ function PlaygroundView({ isOnline, activeDomain = 'auto' }) {
                   🛠️ {t.tool}: {t.summary}
                 </span>
               ))}
+              {guardrailsInfo && guardrailsInfo.pii_redaction?.redacted_count > 0 && (
+                <span className="card-badge" style={{ background: 'rgba(245, 158, 11, 0.18)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.4)' }}>
+                  🔒 Scrubbed {guardrailsInfo.pii_redaction.redacted_count} PII/PHI item(s)
+                </span>
+              )}
+              {guardrailsInfo && guardrailsInfo.confidence_gate?.gated_domain && (
+                <span className="card-badge" style={{
+                  background: guardrailsInfo.confidence_gate.passed ? 'rgba(16, 185, 129, 0.16)' : 'rgba(239, 68, 68, 0.18)',
+                  color: guardrailsInfo.confidence_gate.passed ? '#6ee7b7' : '#fca5a5',
+                  border: guardrailsInfo.confidence_gate.passed ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(239, 68, 68, 0.45)'
+                }}>
+                  🛡️ Confidence Gate [{guardrailsInfo.confidence_gate.domain_id.toUpperCase()}]: {guardrailsInfo.confidence_gate.max_rrf_score} / {guardrailsInfo.confidence_gate.threshold} ({guardrailsInfo.confidence_gate.passed ? 'PASS' : guardrailsInfo.confidence_gate.action.toUpperCase()})
+                </span>
+              )}
             </div>
           )}
 

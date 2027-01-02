@@ -13,6 +13,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from vector_store import expand_semantic_text
+from guardrails import get_pii_redactor
 
 
 _STOPWORDS = frozenset({
@@ -125,17 +126,20 @@ class ConversationMemoryManager:
     ) -> Dict[str, Any]:
         """Append a user + assistant turn pair and run automatic summarization if over budget."""
         now = time.time()
+        redactor = get_pii_redactor()
+        safe_prompt = redactor.redact_text(user_prompt).text
+        safe_response = redactor.redact_text(assistant_response).text
         with self._lock:
             session = self.get_or_create_session(session_id)
             session.turns.append({
                 "role": "user",
-                "content": user_prompt,
+                "content": safe_prompt,
                 "domain_id": domain_id,
                 "timestamp": now,
             })
             session.turns.append({
                 "role": "assistant",
-                "content": assistant_response,
+                "content": safe_response,
                 "domain_id": domain_id,
                 "sources": list(sources or []),
                 "citations": list(citations or []),

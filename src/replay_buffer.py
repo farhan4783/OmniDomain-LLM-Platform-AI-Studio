@@ -12,6 +12,8 @@ import random
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from guardrails import get_pii_redactor
+
 
 class ReplayBufferManager:
     """Manages persistent per-domain replay buffers for continual fine-tuning."""
@@ -64,12 +66,14 @@ class ReplayBufferManager:
         existing = self._read_jsonl(buf_path)
         seen = {self.sample_hash(s) for s in existing}
 
+        redactor = get_pii_redactor()
         merged = list(existing)
         for sample in samples:
-            h = self.sample_hash(sample)
+            clean_sample, _, _ = redactor.redact_record(sample)
+            h = self.sample_hash(clean_sample)
             if h not in seen:
                 seen.add(h)
-                entry = dict(sample)
+                entry = dict(clean_sample)
                 if source_tag and "_replay_source" not in entry:
                     entry["_replay_source"] = source_tag
                 merged.append(entry)

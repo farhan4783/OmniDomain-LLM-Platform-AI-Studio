@@ -4,7 +4,7 @@ Provides REST API for model inference and card generation
 """
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,6 +27,12 @@ from distiller import DomainDistiller
 from quantizer import export_portable_bundle
 from job_runner import get_job_manager
 from agent_tools import DomainToolAgent
+from guardrails import (
+    get_pii_redactor,
+    get_confidence_gate,
+    get_rbac_manager,
+    get_audit_logger,
+)
 from inference import InferenceEngine
 from config import DataConfig, ModelConfig
 
@@ -143,6 +149,16 @@ class ToolExecuteRequest(BaseModel):
     params: Dict[str, Any] = Field(default_factory=dict, description="Structured tool parameters")
 
 
+class RedactTextRequest(BaseModel):
+    text: str = Field(..., description="Text to scrub for SSNs, emails, phone numbers, and MRNs")
+
+
+class UpdateThresholdRequest(BaseModel):
+    domain_id: str = Field(..., description="Domain ID (e.g. medical, legal)")
+    threshold: float = Field(..., ge=0.0, le=20.0, description="Minimum RRF score threshold")
+    action: Optional[str] = Field(None, description="'refuse' or 'flag'")
+
+
 class GenerateTextResponse(BaseModel):
     prompt: str
     generated_text: str
@@ -156,6 +172,7 @@ class GenerateTextResponse(BaseModel):
     session_id: Optional[str] = None
     history_summary: Optional[str] = None
     turns_count: Optional[int] = None
+    guardrails: Optional[Dict[str, Any]] = None
 
 
 class TopicInfo(BaseModel):
@@ -231,6 +248,40 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _extract_api_key(http_request: Request) -> Optional[str]:
+    key = http_request.headers.get("X-API-Key") or http_request.headers.get("x-api-key")
+    if key:
+        return key.strip()
+    auth = http_request.headers.get("Authorization") or http_request.headers.get("authorization")
+    if auth and auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return None
+
+
+def _authorize_and_audit(
+    http_request: Request,
+    required_role: str,
+    action: str,
+    resource: str,
+    detail: Optional[Dict[str, Any]] = None,
+) -> Dict[str, str]:
+    rbac = get_rbac_manager()
+    audit = get_audit_logger()
+    api_key = _extract_api_key(http_request)
+    allowed, status_code, msg, principal = rbac.authorize(required_role, api_key=api_key)
+    audit.log_event(
+        action=action,
+        actor=principal["actor"],
+        role=principal["role"],
+        resource=resource,
+        outcome="allowed" if allowed else f"denied_{status_code}",
+        detail=detail or {},
+    )
+    if not allowed:
+        raise HTTPException(status_code=status_code, detail=msg)
+    return principal
 
 
 # Static Frontend mounting
@@ -324,8 +375,15 @@ async def route_domain_query(request: RouteQueryRequest):
 
 
 @app.post("/domains/fuse")
-async def fuse_domain_adapters(request: FuseAdaptersRequest):
+async def fuse_domain_adapters(request: FuseAdaptersRequest, http_request: Request):
     """Conflict-free TIES-Merging / DARE fusion of multiple domain adapters."""
+    _authorize_and_audit(
+        http_request,
+        "admin",
+        action="domains.fuse",
+        resource=request.save_as_domain or "__fused__",
+        detail={"method": request.method, "weights": request.domain_weights},
+    )
     dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
     try:
         report = dm.fuse_adapters(
@@ -343,8 +401,15 @@ async def fuse_domain_adapters(request: FuseAdaptersRequest):
 
 
 @app.post("/domains/create")
-async def create_domain(request: CreateDomainRequest):
+async def create_domain(request: CreateDomainRequest, http_request: Request):
     """Dynamically create and register a new vertical domain."""
+    _authorize_and_audit(
+        http_request,
+        "editor",
+        action="domains.create",
+        resource=request.domain_id,
+        detail={"display_name": request.display_name},
+    )
     dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
     try:
         cfg = dm.create_domain(
@@ -369,8 +434,15 @@ async def get_domain_knowledge(domain_id: str):
 
 
 @app.post("/domains/{domain_id}/knowledge")
-async def add_domain_knowledge(domain_id: str, request: AddKnowledgeRequest):
-    """Add a new knowledge document to a domain and rebuild its RAG index."""
+async def add_domain_knowledge(domain_id: str, request: AddKnowledgeRequest, http_request: Request):
+    """Add a new PII-scrubbed knowledge document to a domain and rebuild its RAG index."""
+    _authorize_and_audit(
+        http_request,
+        "editor",
+        action="domains.knowledge.add",
+        resource=domain_id,
+        detail={"title": request.title},
+    )
     rag = get_rag_engine()
     entry = rag.add_knowledge(
         domain_id=domain_id,
@@ -382,8 +454,15 @@ async def add_domain_knowledge(domain_id: str, request: AddKnowledgeRequest):
 
 
 @app.post("/domains/{domain_id}/upload")
-async def upload_domain_document(domain_id: str, file: UploadFile = File(...)):
+async def upload_domain_document(domain_id: str, http_request: Request, file: UploadFile = File(...)):
     """Upload and chunk a .txt, .md, .docx, .json, or .jsonl document into domain RAG."""
+    _authorize_and_audit(
+        http_request,
+        "editor",
+        action="domains.upload",
+        resource=domain_id,
+        detail={"filename": file.filename},
+    )
     try:
         raw_bytes = await file.read()
         rag = get_rag_engine()
@@ -399,8 +478,15 @@ async def upload_domain_document(domain_id: str, file: UploadFile = File(...)):
 
 
 @app.post("/domains/{domain_id}/ingest-url")
-async def ingest_domain_url(domain_id: str, request: IngestUrlRequest):
+async def ingest_domain_url(domain_id: str, request: IngestUrlRequest, http_request: Request):
     """Fetch a web page (prose + tables), chunk it, and index into domain RAG & vector.index."""
+    _authorize_and_audit(
+        http_request,
+        "editor",
+        action="domains.ingest_url",
+        resource=domain_id,
+        detail={"url": request.url},
+    )
     try:
         rag = get_rag_engine()
         report = rag.ingest_url(
@@ -415,8 +501,14 @@ async def ingest_domain_url(domain_id: str, request: IngestUrlRequest):
 
 
 @app.post("/domains/{domain_id}/distill")
-async def distill_domain_datasets(domain_id: str):
-    """Automatically distill SFT (train.jsonl), DPO (dpo.jsonl), and eval.jsonl from RAG docs."""
+async def distill_domain_datasets(domain_id: str, http_request: Request):
+    """Automatically distill PII-scrubbed SFT, DPO, and eval.jsonl from RAG docs."""
+    _authorize_and_audit(
+        http_request,
+        "editor",
+        action="domains.distill",
+        resource=domain_id,
+    )
     try:
         distiller = DomainDistiller()
         report = distiller.distill_domain(domain_id)
@@ -427,8 +519,15 @@ async def distill_domain_datasets(domain_id: str):
 
 
 @app.post("/domains/{domain_id}/train")
-async def start_domain_training(domain_id: str, request: TrainDomainRequest):
+async def start_domain_training(domain_id: str, request: TrainDomainRequest, http_request: Request):
     """Launch an asynchronous domain training job (LoRA, DoRA, MoE-LoRA, DPO, or GRPO)."""
+    _authorize_and_audit(
+        http_request,
+        "admin",
+        action="domains.train",
+        resource=domain_id,
+        detail={"mode": request.mode, "epochs": request.epochs, "rank": request.rank},
+    )
     jm = get_job_manager()
     dm = get_domain_manager(model=card_generator.model if card_generator else None, device=device)
     job = jm.start_job(
@@ -470,8 +569,15 @@ async def benchmark_domain(domain_id: str):
 
 
 @app.post("/domains/{domain_id}/export")
-async def export_domain_bundle(domain_id: str, request: ExportBundleRequest):
+async def export_domain_bundle(domain_id: str, request: ExportBundleRequest, http_request: Request):
     """Quantize model to INT8/INT4 and export a portable edge bundle."""
+    _authorize_and_audit(
+        http_request,
+        "admin",
+        action="domains.export",
+        resource=domain_id,
+        detail={"bits": request.bits},
+    )
     if card_generator is None or card_generator.model is None:
         raise HTTPException(status_code=503, detail="Base neural model not loaded")
     try:
@@ -562,8 +668,19 @@ async def generate_text(request: GenerateTextRequest):
             session_id=request.session_id,
             include_citations=request.include_citations,
         )
+        redacted_prompt = get_pii_redactor().redact_text(request.prompt).text
+        guardrails = result.get("guardrails") or {}
+        if guardrails.get("pii_redaction", {}).get("redacted_count", 0) > 0 or not guardrails.get("confidence_gate", {}).get("passed", True):
+            get_audit_logger().log_event(
+                action="inference.guardrail",
+                actor="inference-engine",
+                role="system",
+                resource=result.get("domain_id") or "auto",
+                outcome="flagged_or_refused" if not guardrails.get("confidence_gate", {}).get("passed", True) else "pii_redacted",
+                detail={"prompt_preview": redacted_prompt[:120], "guardrails": guardrails},
+            )
         return GenerateTextResponse(
-            prompt=request.prompt,
+            prompt=redacted_prompt,
             generated_text=result["generated_text"],
             domain_id=result.get("domain_id"),
             detected_domains=result.get("detected_domains"),
@@ -575,6 +692,7 @@ async def generate_text(request: GenerateTextRequest):
             session_id=result.get("session_id"),
             history_summary=result.get("history_summary"),
             turns_count=result.get("turns_count"),
+            guardrails=guardrails,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -630,6 +748,41 @@ async def clear_chat_session(session_id: str):
         raise HTTPException(status_code=503, detail="Inference engine not loaded")
     cleared = inference_engine.memory.clear_session(session_id)
     return {"session_id": session_id, "cleared": cleared}
+
+
+@app.post("/security/redact")
+async def redact_pii_payload(request: RedactTextRequest):
+    """Scrub SSNs, emails, phone numbers, MRNs, and secrets from arbitrary text."""
+    res = get_pii_redactor().redact_text(request.text)
+    return {"redacted_text": res.text, **res.to_dict()}
+
+
+@app.get("/security/audit-logs")
+async def get_security_audit_logs(http_request: Request, limit: int = 50):
+    """Inspect the SHA-256 hash-chained immutable audit trail."""
+    _authorize_and_audit(http_request, "admin", action="security.audit.read", resource="audit_trail")
+    audit = get_audit_logger()
+    chain_valid, verified_count = audit.verify_chain()
+    return {
+        "chain_valid": chain_valid,
+        "verified_entries": verified_count,
+        "logs": audit.read_logs(limit=limit),
+    }
+
+
+@app.post("/security/thresholds")
+async def update_confidence_threshold(request: UpdateThresholdRequest, http_request: Request):
+    """Configure sensitive-domain Groundedness / Confidence Gate thresholds."""
+    _authorize_and_audit(
+        http_request,
+        "admin",
+        action="security.thresholds.update",
+        resource=request.domain_id,
+        detail={"threshold": request.threshold, "action": request.action},
+    )
+    gate = get_confidence_gate()
+    gate.set_threshold(request.domain_id, request.threshold, action=request.action)
+    return {"thresholds": gate.thresholds, "default_action": gate.default_action}
 
 
 @app.get("/tools")
@@ -799,7 +952,11 @@ async def get_diagnostics_metrics():
             "agentic_tools_supported": True,
             "conversational_memory_supported": True,
             "inline_citations_supported": True,
+            "pii_redaction_supported": True,
+            "confidence_gate_supported": True,
+            "rbac_audit_supported": True,
         }
+    chain_valid, audit_count = get_audit_logger().verify_chain()
     return {
         "architecture": model_arch,
         "tokenizer_fidelity": tok_metrics,
@@ -809,6 +966,12 @@ async def get_diagnostics_metrics():
         "domains": dm.list_domains(),
         "multi_tenant_serving": dm.get_serving_status(),
         "active_sessions": len(inference_engine.memory.list_sessions()) if inference_engine else 0,
+        "security_guardrails": {
+            "rbac_enforced": get_rbac_manager().enforce_auth,
+            "confidence_thresholds": get_confidence_gate().thresholds,
+            "audit_chain_valid": chain_valid,
+            "audit_entries_count": audit_count,
+        },
     }
 
 

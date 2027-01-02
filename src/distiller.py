@@ -14,6 +14,7 @@ from typing import Dict, List, Any, Optional
 
 from rag_engine import chunk_text
 from replay_buffer import ReplayBufferManager
+from guardrails import get_pii_redactor
 
 
 class DomainDistiller:
@@ -154,6 +155,11 @@ class DomainDistiller:
                 "expected_title": title,
                 "reference_output": content,
             })
+
+        redactor = get_pii_redactor()
+        sft_records, _, _ = redactor.redact_record(sft_records)
+        dpo_records, _, _ = redactor.redact_record(dpo_records)
+        eval_records, _, _ = redactor.redact_record(eval_records)
 
         with open(train_path, "w", encoding="utf-8") as f:
             for r in sft_records:

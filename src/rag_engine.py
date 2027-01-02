@@ -24,6 +24,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from vector_store import PersistentVectorIndex, CrossEncoderReranker
+from guardrails import get_pii_redactor
 
 
 def chunk_text(text: str, chunk_size: int = 600, overlap: int = 120) -> List[str]:
@@ -455,9 +456,13 @@ class DomainRAGEngine:
             except Exception:
                 existing = []
 
+        redactor = get_pii_redactor()
+        clean_title = redactor.redact_text(title.strip()).text
+        clean_content = redactor.redact_text(content.strip()).text
+
         entry = {
-            "title": title.strip(),
-            "content": content.strip(),
+            "title": clean_title,
+            "content": clean_content,
             "tags": tags or [],
             "source": source,
         }

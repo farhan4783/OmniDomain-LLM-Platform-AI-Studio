@@ -14,6 +14,7 @@ from domain_manager import get_domain_manager
 from rag_engine import get_rag_engine
 from agent_tools import DomainToolAgent
 from conversation_memory import ConversationMemoryManager, attach_inline_citations
+from guardrails import get_pii_redactor, get_confidence_gate
 from speculative import (
     SpeculativeStats,
     speculative_generate,
@@ -40,6 +41,8 @@ class InferenceEngine:
         self.rag_engine = get_rag_engine()
         self.tool_agent = DomainToolAgent()
         self.memory = ConversationMemoryManager()
+        self.pii_redactor = get_pii_redactor()
+        self.confidence_gate = get_confidence_gate()
     
     @torch.no_grad()
     def generate(
@@ -128,12 +131,15 @@ class InferenceEngine:
         run_tools: bool = True,
         session_id: Optional[str] = None,
         include_citations: bool = True,
+        check_confidence: bool = True,
     ) -> Dict[str, Any]:
         """
         Generate domain-routed, RAG-grounded responses with optional multi-turn
-        session memory, inline claim citations ([1], [2]), and deterministic tools.
+        session memory, inline claim citations ([1], [2]), deterministic tools,
+        PII/PHI redaction, and sensitive-domain confidence gating.
         """
-        clean_prompt = prompt.strip()
+        redacted_input = self.pii_redactor.redact_text(prompt.strip())
+        clean_prompt = redacted_input.text
         rag_query = (
             self.memory.extract_retrieval_query(session_id, clean_prompt)
             if session_id
@@ -162,6 +168,58 @@ class InferenceEngine:
             }
             for idx, h in enumerate(rag_hits, start=1)
         ]
+
+        pre_tool_results = (
+            self.tool_agent.verify_and_enrich(
+                clean_prompt,
+                primary_domain=primary_domain,
+                detected_domains=detected_domains,
+            )
+            if run_tools
+            else []
+        )
+        conf_assessment = (
+            self.confidence_gate.evaluate(
+                primary_domain=primary_domain,
+                detected_domains=detected_domains,
+                rag_hits=rag_hits,
+                has_deterministic_tools=bool(pre_tool_results),
+            )
+            if check_confidence
+            else {"gated_domain": False, "passed": True, "action": "allow", "message": None}
+        )
+        guardrails_meta: Dict[str, Any] = {
+            "pii_redaction": redacted_input.to_dict(),
+            "confidence_gate": conf_assessment,
+        }
+
+        if not conf_assessment["passed"] and conf_assessment["action"] == "refuse":
+            refusal_text = f"### 🛡️ Safety Guardrail Triggered\n\n{conf_assessment['message']}"
+            session_state = None
+            if session_id:
+                session_state = self.memory.add_exchange(
+                    session_id=session_id,
+                    user_prompt=clean_prompt,
+                    assistant_response=refusal_text,
+                    domain_id=primary_domain,
+                    sources=sources,
+                    citations=[],
+                    tool_results=[],
+                )
+            return {
+                "generated_text": refusal_text,
+                "domain_id": primary_domain,
+                "detected_domains": detected_domains,
+                "sources": sources,
+                "mode": mode,
+                "stats": {"refused": True} if mode == "neural" else None,
+                "tool_results": [],
+                "citations": [],
+                "session_id": session_id,
+                "history_summary": session_state["summary"] if session_state else None,
+                "turns_count": session_state["total_turns_count"] if session_state else None,
+                "guardrails": guardrails_meta,
+            }
 
         if mode == "neural" and self.model is not None and self.tokenizer is not None:
             neural_prompt = (
@@ -240,6 +298,7 @@ class InferenceEngine:
                 "session_id": session_id,
                 "history_summary": session_state["summary"] if session_state else None,
                 "turns_count": session_state["total_turns_count"] if session_state else None,
+                "guardrails": guardrails_meta,
             }
 
         # Hybrid RAG + Domain Synthesis
@@ -287,6 +346,8 @@ class InferenceEngine:
         )
         if tool_results:
             text += self.tool_agent.format_markdown_section(tool_results)
+        if not conf_assessment["passed"] and conf_assessment["message"]:
+            text = f"> ⚠️ **{conf_assessment['message']}**\n\n" + text
 
         session_state = None
         if session_id:
@@ -311,6 +372,7 @@ class InferenceEngine:
             "session_id": session_id,
             "history_summary": session_state["summary"] if session_state else None,
             "turns_count": session_state["total_turns_count"] if session_state else None,
+            "guardrails": guardrails_meta,
         }
 
     def stream_generate(
@@ -496,6 +558,8 @@ class InferenceEngine:
             "history_summary": result.get("history_summary"),
             "turns_count": result.get("turns_count"),
         }
+        if result.get("guardrails"):
+            yield {"type": "guardrails", "guardrails": result["guardrails"]}
         if result.get("tool_results"):
             yield {"type": "tools", "tool_results": result["tool_results"]}
         if result.get("citations"):
